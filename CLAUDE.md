@@ -223,6 +223,7 @@ risk-ai/
 │   ├── state.py              ← GameState: owners, armies, cards, phase, turn
 │   ├── actions.py            ← action types and legal_actions(state)
 │   ├── battle.py             ← dice, exact single-roll and blitz odds
+│   ├── cards.py              ← the deck: card ids, symbols, wild cards
 │   └── game.py               ← new_game(rules, rng), step(state, action, rng)
 ├── bots/                     ← random, greedy, heuristic (evolved), neural
 ├── training/                 ← evolution and RL scripts (any library)
@@ -381,6 +382,11 @@ These are the yardstick for everything that follows.
   - **Balanced Blitz is SMG's method, used with SMG's permission** (given through a developer there). Our own Python version, credited to SMG; no SMG files in the repo (section 4.7).
   - **Workflow:** code is written in Claude Code inside VS Code; the claude.ai project plans, researches, records decisions and writes the Claude Code prompts.
   - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
+  - `RuleSet.starting_armies = None` means the classic number for the player count (40 / 35 / 30 / 25 / 20), read from `starting_armies_each`. Storing None rather than the number keeps it right when `dataclasses.replace` changes the player count.
+  - Cards are whole numbers: card `i` (0–41) shows territory `i`, and 42 and up are wild cards. Territory `i` shows symbol `i % 3` (infantry, cavalry, artillery), so 14 of each, until we have the app's list. They live in `engine/cards.py`.
+  - Players are numbered 0 to n−1 (their seat). `turn_order` is a random order of those numbers. `GameState.turn` counts every player's turn, starting at 1.
+  - Territories are dealt one at a time in turn order. With 4 or 5 players 42 doesn't split evenly, so the first two players get one extra territory (see section 11).
+  - `neutral_player` is only allowed with 2 players, and `new_game` refuses it until it's built.
 
 ## 11. Things for me to check
 
@@ -392,12 +398,13 @@ The one running list. Claude adds items here and ticks them off once I've answer
 - [ ] **How the AI and human players communicate:** moves only (no talking, like "no-press" Diplomacy), simple signals on the web page (offer or accept a truce, warn someone), or real chat through a language model (needs a server, so it would break the no-server rule).
 - [x] **Balanced Blitz and SMG's licence:** SMG has given permission (section 4.7).
 - [ ] **Keep SMG's permission in writing:** a short email or message from SMG saying the repo may use the Balanced Blitz method, saved somewhere safe, since the repo is public.
+- [ ] **What `max_turns` counts:** every player's turn (500 turns is about 83 rounds with 6 players) or full rounds (500 rounds is 3,000 turns with 6 players)? `GameState.turn` counts every player's turn. Needed for the draw rule, the next part of M2.
 - [x] **How we work:** in Claude Code inside VS Code (section 9). Connecting GitHub to Claude in claude.ai settings is optional.
 
 ### Things to check in the app
 
 - [ ] **Starting armies in 6-player FFA:** start a 6-player Classic game with auto setup and add up your troops (we assume 20 each, the board-game number). Optionally the same for 1v1 (we assume 40).
-- [ ] **Turn order:** is it random, and do later players get anything extra (for example more troops)? We assume random order and no compensation.
+- [ ] **Turn order:** is it random, and do later players get anything extra (for example more troops)? We assume random order and no compensation. With 4 or 5 players, 42 territories don't split evenly: who gets the extra one? We deal in turn order, so the first two players get it.
 - [ ] **Talking in FFA:** what can players say to each other in the app (chat, emotes, preset messages)? How do good players signal a truce?
 - [ ] **+2 territory bonus with fixed cards:** trade a set showing a territory you own. Do 2 extra troops appear there? (We assume yes.)
 - [ ] **Wild cards:** how many are in the deck? (We assume 2.)
