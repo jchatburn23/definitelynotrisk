@@ -14,8 +14,9 @@ specification, the architecture, the AI roadmap and the decisions so far.
 
 ## Status
 
-Milestone M0 (setup) is in progress. See [`CLAUDE.md` section 8](CLAUDE.md#8-milestones)
-for all the milestones.
+Milestone M1 is done: the classic map (42 territories, 6 continents, 83 borders)
+is in `engine/map_classic.py`, with tests. Next is M2, the full 1v1 rules. See
+[`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
 ## Running it
 

@@ -281,7 +281,7 @@ These are the yardstick for everything that follows.
 ## 8. Milestones
 
 - [ ] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub).
-- [ ] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
+- [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [ ] **M2 Rules:** the full 1v1 rules with tests (reinforcements, dice odds, blitz, cards, fortify, winning). 10,000 random-vs-random games finish with no errors, and games/sec is recorded.
 - [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full game against `RandomBot`.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot`, plus a tournament script that reports win rates with confidence intervals.
@@ -316,6 +316,7 @@ These are the yardstick for everything that follows.
   - The Git branch is `main`, because the GitHub Pages workflow publishes on pushes to `main`.
   - Commits use the GitHub "noreply" email address, so no personal email address appears in the public repo.
   - Test settings live in `pyproject.toml`, so `python -m pytest` works from the project folder.
+  - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
 
 ---
 
