@@ -18,6 +18,10 @@ game_over          nothing
 Territories are indices from map_classic.py and cards are card ids from
 cards.py. Pass an action to ``step()`` in game.py.
 
+``action_to_dict`` and ``action_from_dict`` turn actions into plain
+JSON-ready dicts and back, for the web page, game logs and replays, for
+example ``{"type": "place", "territory": 11, "armies": 3}``.
+
 Actions are NamedTuples, but an action only equals an action of the same
 type. Plain NamedTuples compare as bare tuples, so ``SkipTrade()`` would
 equal ``SkipFortify()`` and ``Place(3, 5)`` would equal ``Attack(3, 5)``.
@@ -124,6 +128,73 @@ for _cls in ACTION_TYPES:
     _cls.__ne__ = _same_type_ne
     _cls.__hash__ = _same_type_hash
 del _cls
+
+
+# --- Actions as JSON ------------------------------------------------------------
+
+#: The "type" of each action in JSON.
+ACTION_JSON_TYPES = {
+    TradeCards: "trade",
+    SkipTrade: "skip_trade",
+    Place: "place",
+    Attack: "attack",
+    EndAttack: "end_attack",
+    MoveIn: "move_in",
+    Fortify: "fortify",
+    SkipFortify: "skip_fortify",
+}
+_JSON_CLASSES = {name: cls for cls, name in ACTION_JSON_TYPES.items()}
+
+
+def action_to_dict(action) -> dict:
+    """An action as a plain dict that ``json.dumps`` can write, with a "type"
+    key and one key per field, e.g. ``{"type": "move_in", "armies": 3}``.
+    Attacks always list blitz, commit and dice (None becomes null)."""
+    name = ACTION_JSON_TYPES.get(type(action))
+    if name is None:
+        raise TypeError(f"not an action: {action!r}")
+    data = {"type": name}
+    for field, value in action._asdict().items():
+        data[field] = [_plain(c) for c in value] if field == "cards" else _plain(value)
+    return data
+
+
+def _plain(value):
+    """numpy numbers as plain Python ones, so json.dumps can write them."""
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, np.integer):
+        return int(value)
+    return value
+
+
+def action_from_dict(data) -> object:
+    """The action a dict from ``action_to_dict`` (or the web page) describes.
+
+    Checks the shape only: a known "type", every field that type needs and no
+    others (an attack's blitz, commit and dice may be left out and take their
+    defaults). Whether the values are allowed is up to ``step()``, which says
+    why if they aren't. Raises ``IllegalActionError`` with a readable reason.
+    """
+    if not isinstance(data, dict):
+        raise IllegalActionError(f'an action must be a JSON object such as {{"type": "end_attack"}}, not {data!r}')
+    name = data.get("type")
+    cls = _JSON_CLASSES.get(name) if isinstance(name, str) else None
+    if cls is None:
+        known = ", ".join(_JSON_CLASSES)
+        raise IllegalActionError(f"unknown action type {name!r} (known types: {known})")
+    fields = cls._fields
+    unknown = sorted(set(data) - {"type", *fields}, key=str)
+    if unknown:
+        allowed = ", ".join(fields) if fields else "no other fields"
+        raise IllegalActionError(f"{name} doesn't take {', '.join(map(repr, unknown))} (it takes: {allowed})")
+    missing = [f for f in fields if f not in data and f not in cls._field_defaults]
+    if missing:
+        raise IllegalActionError(f"{name} needs {', '.join(missing)}")
+    values = {f: data[f] for f in fields if f in data}
+    if isinstance(values.get("cards"), list):
+        values["cards"] = tuple(values["cards"])
+    return cls(**values)
 
 
 def legal_actions(state: GameState) -> list:

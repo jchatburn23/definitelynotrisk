@@ -1,5 +1,6 @@
 // Shared by the game page (app.js) and the calibration page (calibrate.js):
-// loading Python, reading map.json and fitting the map image to the window.
+// loading Python, reading map.json, fitting the map image to the window and
+// saving JSON files.
 // No game rules and no map data live here (CLAUDE.md ground rule 1 and
 // section 9): territory names come from the engine, positions from map.json.
 
@@ -83,6 +84,18 @@ export function fitBox(box, naturalWidth, naturalHeight, maxWidth, maxHeight) {
   const scale = Math.max(0.05, Math.min(maxWidth / naturalWidth, maxHeight / naturalHeight));
   box.style.width = `${Math.floor(naturalWidth * scale)}px`;
   box.style.height = `${Math.floor(naturalHeight * scale)}px`;
+}
+
+// Save `data` as a JSON file through the browser's normal download.
+export function downloadJson(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 1) + "\n"], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
 }
 
 // Load an image, resolving with it once it has loaded.

@@ -15,13 +15,13 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`, with 565 tests.
+players (6-player free-for-all by default) in `engine/`, with 668 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is under way. The engine runs in a web page
 through [Pyodide](https://pyodide.org) and plays exactly the same games there
-as in Python (below). The page replays a game of random bots on the map, once
-the map has been calibrated. Next comes a human player. See
+as in Python (below). You can now play a whole game on the map against five
+AI bots (random bots for now). See
 [`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
 ## Running it
@@ -35,7 +35,7 @@ python -m pytest                      # runs all the tests
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
 ```
 
-To watch six random bots play in your browser, start the local server:
+To play in your browser, start the local server:
 
 ```bash
 python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop it with Ctrl+C
@@ -43,9 +43,32 @@ python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop
 
 Then open:
 
-- http://127.0.0.1:8000 for the game (add `?seed=7` for game 7);
+- http://127.0.0.1:8000 to play: you are red, against five AI bots (add
+  `?seed=7` for deal 7);
 - http://127.0.0.1:8000/calibrate.html to place the markers: click each
   territory in turn, then save `web/map.json`.
+
+**How to play.** Your territories that you can use right now have a yellow
+ring. Click one, then use the panel on the right:
+
+- *Place*: click a territory, then +1, +5 or All.
+- *Attack*: click one of your territories, then a highlighted neighbour. The
+  panel shows the chance that a blitz takes it (Balanced Blitz). Blitz with
+  as many troops as the slider says, or roll once with 1 to 3 dice.
+- *Move in* after a capture with the slider, then attack again or **End attacks**.
+- *Fortify* once: click where from, then where to, then the amount; or end
+  your turn without fortifying.
+- *Cards*: when you hold a set, the panel lists each set with its value. With 5
+  cards you must trade.
+
+The bots move one move at a time; **Bot speed** sets the delay. **Let a bot
+play my seat** hands your seat to a random bot. At the end the page shows
+the finishing order and a **Download game log (JSON)** button. The log holds
+the deal, the rules and every move, and replays exactly:
+
+```bash
+python scripts/replay_log.py ~/Downloads/game-0.json   # replays it and checks the final state matches
+```
 
 The first load downloads Pyodide and numpy from the jsDelivr CDN, so it needs
 the internet. `scripts/serve_local.py` is for development only and is never
@@ -71,19 +94,24 @@ python scripts/check_browser.py       # plays the page in headless Chrome and co
 
 ## Same game in the browser
 
-The page runs the same Python engine as everything else, so a seed gives the
-same game there as on a computer. Game 0 (the page's default), checked with
-`scripts/check_browser.py` on 2026-12-07:
+The page runs the same Python engine as everything else, so a deal gives the
+same game there as on a computer. `scripts/check_browser.py` plays a whole
+game in headless Chrome: a random bot chooses each of your moves, and the page
+makes it by clicking the map and the buttons, as you would. If a random bot
+makes every move for your seat, the game must be exactly game 0 of
+`scripts/random_games.py`. Deal 0, checked on 2026-12-07:
 
 | | Browser | Python on the Mac |
 |---|---|---|
 | Versions | Pyodide 314.0.8: Python 3.14.2, numpy 2.4.6 | Python 3.12.16, numpy 2.5.5 |
-| Winner | Player 0 | Player 0 |
+| Winner | Player 0 (your seat) | Player 0 |
 | Finishing order | 0, 5, 2, 3, 4, 1 | 0, 5, 2, 3, 4, 1 |
 | Length | 118 rounds, 355 turns, 3,672 moves | 118 rounds, 355 turns, 3,672 moves |
+| Game log | the same 3,672 moves (same SHA-256), replays exactly | the same |
 
-Players are numbered by seat, 0 to 5. Game 7 matched too (player 3 wins;
-3, 1, 0, 5, 4, 2), as did every game in the 20-game speed test below.
+Players are numbered by seat, 0 to 5. Deals 7 (player 3 wins; 3, 1, 0, 5, 4,
+2, with your seat knocked out third) and 1 matched too, as did every game in
+the 20-game speed test below.
 
 ## How it's organised
 
@@ -94,8 +122,8 @@ Players are numbered by seat, 0 to 5. Game 7 matched too (player 3 wins;
 | `training/` | Evolution and self-play training scripts |
 | `eval/` | Tournaments, and win rates with confidence intervals |
 | `tests/` | A pytest test for every rule |
-| `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python |
-| `scripts/` | Helper scripts, such as building the web page |
+| `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
+| `scripts/` | Helper scripts: building and serving the web page, checking it in Chrome, replaying game logs |
 | `models/` | Small, final trained models that the web page uses |
 
 ## Speed

@@ -1,19 +1,26 @@
-"""Check the web page plays the same games as Python, in headless Chrome.
+"""Check the game page plays the same game as Python, in headless Chrome.
 
 1. Rebuilds web/py/ (scripts/build_web.py).
 2. Serves web/ on a free local port with scripts/serve_local.py and opens
-   the page in Google Chrome with no window, in check mode (?check=1). The
-   page plays game SEED, then the 20-game speed batch, and logs its result
-   to the browser console.
-3. Plays the same games in Python here (scripts/seed_result.py) and checks
-   that every game has the same winner, finishing order and length.
+   the page in Google Chrome with no window, in check mode (?check=1). There
+   a RandomBot chooses each of your moves through the whole game of deal
+   SEED, and the page makes it the way you would: clicking the highlighted
+   markers and the buttons and setting the sliders, which send the JSON moves
+   to bridge.HumanGame. A move it can't click, or that comes out as anything
+   but that move, stops the check. The page then replays its own game log,
+   times the 20-game speed batch, and logs its result to the browser console.
+3. Plays the same game in Python here (bridge.autoplay_game) and checks
+   that the browser's game has the same result as scripts/seed_result.py,
+   the very same game log (same moves and the same SHA-256 fingerprint),
+   and that the log replays to the same final state on both sides. Checks
+   every game of the speed batch too.
 4. Prints moves per second in the browser and on this machine, and saves
    everything to runs/browser_check.json.
 
 Needs Google Chrome and an internet connection (Pyodide comes from the
 jsDelivr CDN). Run it from the project folder:
 
-    python scripts/check_browser.py            # seed 0
+    python scripts/check_browser.py            # deal 0
     python scripts/check_browser.py --seed 7
 """
 
@@ -36,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(WEB))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from bridge import speed_test, versions  # noqa: E402
+from bridge import autoplay_game, check_log, log_digest, speed_test, versions  # noqa: E402
 from build_web import build  # noqa: E402
 from seed_result import SPEED_FIRST_SEED, SPEED_GAMES, seed_result  # noqa: E402
 from serve_local import make_server  # noqa: E402
@@ -109,7 +116,7 @@ def run_page(url: str, chrome: str, timeout: float) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--seed", type=int, default=0, help="the game to show and compare (default 0)")
+    parser.add_argument("--seed", type=int, default=0, help="the deal to play and compare (default 0)")
     parser.add_argument("--chrome", default=CHROME, help="path to Google Chrome")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for the page (default 300)")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "browser_check.json", help="where to save the result")
@@ -127,20 +134,32 @@ def main() -> None:
         server.server_close()
 
     print("Playing the same games in Python…", flush=True)
+    game = autoplay_game(args.seed)
+    log = json.loads(game.log())
+    replay = check_log(log)
     python = {
         "result": seed_result(args.seed),
+        "human_game_result": json.loads(game.view())["result"],
+        "log": {
+            "actions": len(log["actions"]),
+            "sha256": log_digest(log),
+            "replay_same_state": replay["same_state"],
+            "replay_same_result": replay["same_result"],
+        },
         "speed": json.loads(speed_test(SPEED_FIRST_SEED, SPEED_GAMES)),
         "versions": json.loads(versions()),
     }
     python["speed"]["moves_per_second"] = round(python["speed"]["moves"] / python["speed"]["seconds"])
 
-    same_game = browser["result"] == python["result"]
+    same_game = browser["result"] == python["result"] == python["human_game_result"]
+    same_log = browser["log"]["actions"] == python["log"]["actions"] and browser["log"]["sha256"] == python["log"]["sha256"]
+    replays = all(side["log"][key] for side in (browser, python) for key in ("replay_same_state", "replay_same_result"))
     batch_b, batch_p = browser["speed"]["results"], python["speed"]["results"]
     different = [b["seed"] for b, p in zip(batch_b, batch_p) if b != p]
     same_batch = len(batch_b) == len(batch_p) and not different
 
     def show(label, b, p):
-        print(f"  {label:<18}{b:<38}{p}")
+        print(f"  {label:<21}{b:<38}{p}")
 
     r_b, r_p = browser["result"], python["result"]
     v_b, v_p = browser["versions"], python["versions"]
@@ -154,11 +173,19 @@ def main() -> None:
     show("Rounds", str(r_b["rounds"]), str(r_p["rounds"]))
     show("Turns", str(r_b["turns"]), str(r_p["turns"]))
     show("Moves", f"{r_b['moves']:,}", f"{r_p['moves']:,}")
+    l_b, l_p = browser["log"], python["log"]
+    show("Game log moves", f"{l_b['actions']:,}", f"{l_p['actions']:,}")
+    show("Game log SHA-256", l_b["sha256"][:16] + "…", l_p["sha256"][:16] + "…")
+    show("Log replays exactly", "yes" if l_b["replay_same_state"] and l_b["replay_same_result"] else "NO",
+         "yes" if l_p["replay_same_state"] and l_p["replay_same_result"] else "NO")
+    show("Whole game took", f"{browser['game_seconds']:.1f} s, clicked and drawn", "")
     s_b, s_p = browser["speed"], python["speed"]
     show(f"{SPEED_GAMES}-game batch", f"{s_b['moves']:,} moves in {s_b['seconds']:.2f} s", f"{s_p['moves']:,} moves in {s_p['seconds']:.2f} s")
     show("Moves per second", f"{s_b['moves_per_second']:,}", f"{s_p['moves_per_second']:,}")
     print()
-    print(f"Same game for seed {args.seed}: {'yes' if same_game else 'NO'}")
+    print(f"Same game for deal {args.seed}, your seat played by clicking the page: {'yes' if same_game else 'NO'}")
+    print(f"Same game log, move for move: {'yes' if same_log else 'NO'}")
+    print(f"The log replays to the same final state, in the browser and in Python: {'yes' if replays else 'NO'}")
     print(f"Same results for all {len(batch_p)} batch games (seeds {SPEED_FIRST_SEED} to {SPEED_FIRST_SEED + SPEED_GAMES - 1}): "
           f"{'yes' if same_batch else 'NO, different seeds: ' + ', '.join(map(str, different))}")
     print(f"The browser runs at {s_b['moves_per_second'] / s_p['moves_per_second']:.0%} of this machine's speed.")
@@ -170,6 +197,8 @@ def main() -> None:
                 "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "seed": args.seed,
                 "same_game": same_game,
+                "same_log": same_log,
+                "log_replays": replays,
                 "same_batch": same_batch,
                 "browser": browser,
                 "python": python,
@@ -178,8 +207,9 @@ def main() -> None:
         )
         + "\n"
     )
-    print(f"Saved to {args.out.relative_to(ROOT)}")
-    if not (same_game and same_batch):
+    out = args.out.resolve()
+    print(f"Saved to {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")
+    if not (same_game and same_log and replays and same_batch):
         raise SystemExit(1)
 
 

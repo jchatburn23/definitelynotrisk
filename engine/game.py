@@ -8,6 +8,8 @@ Written so far:
   (trading, placing, attacking, moving in, fortifying), knocking players
   out, winning, and the draw at ``max_rounds``. It never changes the old
   state.
+- ``step_with_battle(state, action, rng)``: the same, plus what an attack
+  did (losses, and the dice of a single roll), for the web page to show.
 - ``is_terminal(state)``, ``winner(state)`` and ``finishing_order(state)``.
 - ``play_game(rules, players, rng)``: plays a whole game with one player
   object per seat.
@@ -27,6 +29,7 @@ same seed and the same actions always give the same game (ground rule 3).
 from __future__ import annotations
 
 import operator
+from typing import NamedTuple
 
 import numpy as np
 
@@ -174,7 +177,7 @@ def step(state: GameState, action, rng: np.random.Generator) -> GameState:
             return _place(state, action)
     elif phase == "attack":
         if isinstance(action, Attack):
-            return _attack(state, action, rng)
+            return _attack(state, action, rng)[0]
         if isinstance(action, EndAttack):
             return _end_attack(state)
     elif phase == "move_in":
@@ -194,6 +197,36 @@ def step(state: GameState, action, rng: np.random.Generator) -> GameState:
     raise IllegalActionError(
         f"{type(action).__name__} isn't allowed in the {phase} phase (allowed: {_ALLOWED[phase]})"
     )
+
+
+class BattleResult(NamedTuple):
+    """What one attack did, from ``step_with_battle()``.
+
+    - ``attacker_losses``, ``defender_losses``: troops each side lost.
+    - ``attacker_dice``, ``defender_dice``: a single roll's dice, highest
+      first. Both are empty for a blitz, which is settled with one draw from
+      its table (battle.py), so it has no dice to show.
+    - ``captured``: True if the attacker took the territory.
+    """
+
+    attacker_losses: int
+    defender_losses: int
+    attacker_dice: tuple[int, ...]
+    defender_dice: tuple[int, ...]
+    captured: bool
+
+
+def step_with_battle(state: GameState, action, rng: np.random.Generator) -> tuple[GameState, BattleResult | None]:
+    """Like ``step()``, but also return what an attack did.
+
+    Returns ``(new state, BattleResult)`` for an attack and ``(new state,
+    None)`` for anything else. It draws exactly the same random numbers as
+    ``step()``, so a game can mix the two and still be the same game. The web
+    page uses it to show the dice of single rolls and the losses of a blitz.
+    """
+    if state.phase == "attack" and isinstance(action, Attack):
+        return _attack(state, action, rng)
+    return step(state, action, rng), None
 
 
 def _whole_number(value, what: str) -> int:
@@ -283,7 +316,7 @@ def _place(state: GameState, action: Place) -> GameState:
     return new
 
 
-def _attack(state: GameState, action: Attack, rng: np.random.Generator) -> GameState:
+def _attack(state: GameState, action: Attack, rng: np.random.Generator) -> tuple[GameState, BattleResult]:
     player = state.current_player
     source = _territory(action.source, "the source")
     target = _territory(action.target, "the target")
@@ -313,6 +346,7 @@ def _attack(state: GameState, action: Attack, rng: np.random.Generator) -> GameS
         # The roll that captures never costs the attacker a troop, so the
         # last roll used min(3, attackers left) dice (battle.blitz docstring).
         fewest_to_move = min(3, commit - attacker_losses)
+        dice_shown = ((), ())
     else:
         if action.commit is not None:
             raise IllegalActionError("commit is only for a blitz; a single roll uses dice")
@@ -325,13 +359,15 @@ def _attack(state: GameState, action: Attack, rng: np.random.Generator) -> GameS
         roll = battle.roll_dice(dice, min(2, defenders), rng)
         attacker_losses, defender_losses = roll.attacker_losses, roll.defender_losses
         fewest_to_move = dice
+        dice_shown = (roll.attacker_dice, roll.defender_dice)
 
     new = state.copy()
     new.armies[source] -= attacker_losses
     new.armies[target] -= defender_losses
-    if new.armies[target] == 0:
+    captured = bool(new.armies[target] == 0)
+    if captured:
         _capture(new, source, target, fewest_to_move)
-    return new
+    return new, BattleResult(int(attacker_losses), int(defender_losses), *dice_shown, captured)
 
 
 def _capture(state: GameState, source: int, target: int, fewest_to_move: int) -> None:

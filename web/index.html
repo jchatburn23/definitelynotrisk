@@ -1,23 +1,23 @@
 <!DOCTYPE html>
 <!--
-  The game page (milestone M3). It loads Pyodide from a CDN and the engine and
-  bots from web/py/ (made by scripts/build_web.py), plays one 6-player game of
-  RandomBots in Python, and replays it round by round on the map, with a
-  marker on each territory placed from map.json. It never implements game
-  rules itself (CLAUDE.md ground rule 1): app.js only shows what web/bridge.py
-  returns.
+  The game page (milestone M3): you against five AI bots (RandomBots), on the
+  map. It loads Pyodide from a CDN and the engine and bots from web/py/ (made
+  by scripts/build_web.py). web/bridge.py's HumanGame holds the game: this
+  page shows its views and sends your moves as JSON. It never implements a
+  game rule itself (CLAUDE.md ground rule 1).
 
   Run it locally from the project folder:
       python scripts/serve_local.py
-  then open http://127.0.0.1:8000 (add ?seed=7 for another game).
-  ?check=1 also runs the speed test and logs the result for
-  scripts/check_browser.py.
+  then open http://127.0.0.1:8000 (add ?seed=7 for another deal).
+  ?check=1 is for scripts/check_browser.py: a RandomBot chooses each of your
+  moves and the page makes it by clicking the map and buttons, through the
+  whole game; then it runs the speed test and logs the result.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Strategy game: random bots on the map</title>
+  <title>Strategy game: you against five AI bots</title>
   <style>
     :root {
       --ink: #1d232b;
@@ -26,87 +26,138 @@
       --panel: #f5f7f9;
       --accent: #2e6bd6;
       --error: #b42318;
+      --you: #d1495b;
       font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
       color: var(--ink);
-      line-height: 1.45;
+      line-height: 1.4;
     }
-    body { margin: 0 auto; max-width: 1240px; padding: 18px 20px 48px; }
-    h1 { font-size: 1.4rem; margin: 0 0 2px; }
+    body { margin: 0 auto; max-width: 1400px; padding: 14px 18px 48px; }
+    h1 { font-size: 1.35rem; margin: 0 0 2px; }
     h2 { font-size: 1.05rem; margin: 28px 0 8px; }
-    p { margin: 6px 0; }
-    .lede { color: var(--muted); margin: 0 0 12px; }
+    h3 { font-size: 0.98rem; margin: 0 0 6px; }
+    p { margin: 5px 0; }
+    .lede { color: var(--muted); margin: 0 0 10px; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
     a { color: var(--accent); }
-    .controls { display: flex; gap: 10px 18px; align-items: center; flex-wrap: wrap; }
+    .controls { display: flex; gap: 8px 20px; align-items: center; flex-wrap: wrap; }
     .group { display: flex; gap: 8px; align-items: center; }
-    .controls input[type="number"] { width: 6em; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    .controls input[type="number"] { width: 5.5em; font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; }
     .controls input[type="range"] { width: 130px; }
-    #round-slider { width: 220px; }
-    button { font: inherit; padding: 5px 14px; border: 1px solid var(--accent); border-radius: 6px;
+    button { font: inherit; padding: 4px 12px; border: 1px solid var(--accent); border-radius: 6px;
              background: #fff; color: var(--accent); cursor: pointer; }
-    button.primary { background: var(--accent); color: #fff; min-width: 5.5em; }
-    button:disabled { opacity: 0.45; cursor: default; }
-    .readout { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 7.5em; }
-    #status { margin: 12px 0; padding: 8px 14px; background: var(--panel); border-radius: 8px; }
-    #status.error { background: #fdecea; color: var(--error); }
-    .notice { padding: 12px 16px; border-radius: 8px; background: #fff4d6; color: #6b4600; margin: 12px 0; }
+    button.primary { background: var(--accent); color: #fff; }
+    button.danger { border-color: #b8432f; color: #b8432f; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    .readout { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 6.5em; }
+    #status { margin: 10px 0; padding: 7px 14px; background: var(--panel); border-radius: 8px; font-weight: 600; }
+    #status.yours { background: #fff1d6; }
+    #status.error { background: #fdecea; color: var(--error); font-weight: 400; }
+    .notice { padding: 10px 14px; border-radius: 8px; background: #fff4d6; color: #6b4600; margin: 10px 0; }
     .notice[hidden] { display: none; }
-    .board { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 16px; align-items: start; }
-    @media (max-width: 760px) { .board { grid-template-columns: 1fr; } }
+
+    /* Map on the left, panels on the right. */
+    .board { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+    @media (max-width: 900px) { .board { grid-template-columns: 1fr; } }
     #map-column { min-width: 0; }
     #map { position: relative; container-type: inline-size; border-radius: 6px; overflow: hidden;
-           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); background: #efe3c8; }
     #map[hidden] { display: none; }
     #map img { display: block; width: 100%; height: 100%; }
+    #map img[hidden] { display: none; }
     .marker { position: absolute; transform: translate(-50%, -50%);
-              font-size: clamp(8px, 1.35cqw, 15px); font-weight: 700; font-variant-numeric: tabular-nums;
+              font-size: clamp(9px, 1.45cqw, 16px); font-weight: 700; font-variant-numeric: tabular-nums;
               min-width: 2.1em; height: 2.1em; padding: 0 0.3em; box-sizing: border-box; border-radius: 999px;
-              display: flex; align-items: center; justify-content: center;
+              display: flex; align-items: center; justify-content: center; user-select: none;
               border: 0.16em solid rgba(255, 255, 255, 0.92); box-shadow: 0 0.1em 0.3em rgba(0, 0, 0, 0.45);
-              transition: background-color 0.2s; cursor: default; }
-    .marker.captured { outline: 0.2em solid #111; outline-offset: 0.05em; }
-    .players { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
-    .players h3 { font-size: 0.95rem; margin: 2px 0 6px; }
-    .player { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+              transition: background-color 0.2s, transform 0.12s; cursor: default; }
+    .marker.pickable { cursor: pointer; box-shadow: 0 0 0 0.22em #ffd23f, 0 0.1em 0.3em rgba(0, 0, 0, 0.45); }
+    .marker.pickable:hover { transform: translate(-50%, -50%) scale(1.15); }
+    .marker.selected { box-shadow: 0 0 0 0.25em #111, 0 0 0 0.45em #ffd23f; transform: translate(-50%, -50%) scale(1.2); z-index: 2; }
+    .marker.target { cursor: pointer; outline: 0.2em dashed #111; outline-offset: 0.12em; animation: pulse 1s ease-in-out infinite; }
+    .marker.chosen { outline: 0.25em solid #111; outline-offset: 0.12em; animation: none; transform: translate(-50%, -50%) scale(1.2); z-index: 2; }
+    .marker.recent { box-shadow: 0 0 0 0.22em rgba(255, 255, 255, 0.95), 0 0 0.6em 0.3em rgba(0, 0, 0, 0.55); }
+    .marker.captured { outline: 0.22em solid #111; outline-offset: 0.05em; }
+    @keyframes pulse { 50% { transform: translate(-50%, -50%) scale(1.14); } }
+    #tooltip { position: absolute; z-index: 5; pointer-events: none; background: rgba(20, 24, 30, 0.92); color: #fff;
+               padding: 4px 8px; border-radius: 5px; font-size: 0.85rem; white-space: nowrap; transform: translate(-50%, -140%); }
+    #tooltip[hidden] { display: none; }
+    #tooltip .sub { color: #c9d1db; }
+
+    /* Panels */
+    aside { display: flex; flex-direction: column; gap: 10px; }
+    .box { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
+    .box[hidden] { display: none; }
+    #action { border: 2px solid var(--accent); }
+    #action.waiting { border-color: var(--line); }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+    .row input[type="range"] { flex: 1; min-width: 100px; }
+    .big { font-size: 1.1rem; font-weight: 600; }
+    .muted { color: var(--muted); font-size: 0.9em; }
+    .chance { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .credit { color: var(--muted); font-size: 0.78rem; }
+    .die { display: inline-flex; width: 1.6em; height: 1.6em; border-radius: 5px; align-items: center; justify-content: center;
+           font-weight: 700; margin-right: 3px; border: 1px solid rgba(0, 0, 0, 0.35); }
+    .die.att { background: #c8302f; color: #fff; }
+    .die.def { background: #fff; color: #111; }
+    .battle { background: var(--panel); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+
+    .player { display: grid; grid-template-columns: 1.1em 1fr; gap: 0 4px; padding: 4px 0; border-top: 1px solid var(--line); }
     .player:first-of-type { border-top: 0; }
+    .player .turn-mark { color: var(--accent); font-weight: 700; }
     .player .name { font-weight: 600; }
-    .player .stats { grid-column: 1 / -1; color: var(--muted); font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+    .player .stats { grid-column: 2; color: var(--muted); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
     .player.out { opacity: 0.45; }
-    .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px;
-              margin-right: 5px; vertical-align: -0.05em; }
-    .panel { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; margin-top: 16px; }
-    .panel[hidden] { display: none; }
-    .big { font-size: 1.15rem; font-weight: 600; }
-    ol.order { margin: 6px 0 0; padding-left: 1.6em; }
-    .muted { color: var(--muted); font-size: 0.92em; }
+    .player.current { background: #eef4ff; border-radius: 4px; }
+    .ai-badge { display: inline-block; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; padding: 0 5px;
+                border-radius: 4px; background: #1d232b; color: #fff; margin-left: 5px; vertical-align: 0.1em; }
+    .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; margin-right: 5px; vertical-align: -0.05em; }
+    .continents { font-size: 0.86rem; color: var(--muted); margin-top: 6px; }
+    .continents div { display: flex; justify-content: space-between; }
+
+    .cards { display: flex; gap: 5px; flex-wrap: wrap; }
+    .card { border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; font-size: 0.82rem; background: var(--panel); }
+    .card .sym { font-weight: 700; margin-right: 4px; }
+    .card.yours { border-color: #7a9a4a; }
+    .card.in-set { border-color: var(--accent); background: #eef4ff; }
+    .card.hot { border-color: #111; background: #ffe9a8; }
+    .set { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--line); margin: 5px 0; }
+    .set:hover { background: #fff8e1; }
+    .set .value { font-weight: 600; margin-left: auto; }
+
+    #log { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; font-size: 0.88rem; }
+    #log li { padding: 2px 4px; border-bottom: 1px solid #f0f2f4; }
+    #log li.turn { font-weight: 600; background: var(--panel); margin-top: 4px; }
+    #log li.place, #log li.move_in { color: var(--muted); }
+    #log li.capture, #log li.knockout, #log li.game_over { font-weight: 600; }
+    #log li.against-you { background: #fdecea; }
+    #log li.by-you.capture { background: #e8f6ec; }
+
+    #end { border: 2px solid #1e6b34; }
+    ol.order { margin: 6px 0; padding-left: 1.6em; }
     pre { white-space: pre-wrap; word-break: break-all; background: var(--panel); padding: 10px; border-radius: 6px; }
   </style>
 </head>
 <body>
-  <h1>Random bots on the map</h1>
+  <h1>You against five AI bots</h1>
   <p class="lede">
-    Six random bots play a Risk-style strategy game on the classic 42-territory
-    map. Python plays the whole game first, through
-    <a href="https://pyodide.org">Pyodide</a>, then this page replays it round
-    by round. Each marker shows the owner's colour and the armies there.
+    A Risk-style strategy game on the classic 42-territory map. You are
+    <span class="swatch" style="background: var(--you)"></span><strong>red</strong>.
+    The other five players are <strong>AI bots</strong> (for now RandomBots, which pick random legal moves).
+    The game runs in your browser, in Python, through <a href="https://pyodide.org">Pyodide</a>.
   </p>
 
   <div class="controls">
     <div class="group">
-      <label for="seed">Seed</label>
+      <label for="seed">Deal</label>
       <input id="seed" type="number" min="0" step="1" value="0">
       <button id="new-game" disabled>New game</button>
     </div>
     <div class="group">
-      <button id="play" class="primary" disabled>Play</button>
-      <input id="round-slider" type="range" min="0" max="0" value="0" disabled aria-label="Round">
-      <span id="round-label" class="readout">Round –</span>
+      <label for="bot-delay">Bot speed</label>
+      <input id="bot-delay" type="range" min="0" max="1000" step="10" value="150">
+      <span id="bot-delay-label" class="readout">150 ms a move</span>
     </div>
-    <div class="group">
-      <label for="speed">Speed</label>
-      <input id="speed" type="range" min="1" max="20" value="4">
-      <span id="speed-label" class="readout">4 rounds/s</span>
-    </div>
+    <label class="group"><input id="autoplay" type="checkbox"> Let a bot play my seat</label>
   </div>
 
   <div id="status" role="status">Starting…</div>
@@ -117,29 +168,50 @@
       <div id="map" hidden>
         <img id="map-image" alt="The world map">
         <div id="markers"></div>
+        <div id="tooltip" hidden></div>
       </div>
+      <section class="box" style="margin-top: 12px">
+        <h3>Game log</h3>
+        <ol id="log"></ol>
+      </section>
     </div>
-    <aside class="players">
-      <h3>Players</h3>
-      <div id="players"></div>
+
+    <aside>
+      <section id="end" class="box" hidden>
+        <p id="headline" class="big"></p>
+        <p id="length" class="muted"></p>
+        <p>Finishing order:</p>
+        <ol id="order" class="order"></ol>
+        <div class="row">
+          <button id="download" class="primary">Download game log (JSON)</button>
+        </div>
+        <p class="muted">Check it on a computer with <code id="replay-cmd">python scripts/replay_log.py game-0.json</code></p>
+      </section>
+      <section id="action" class="box waiting"><p class="muted">Loading…</p></section>
+      <section class="box">
+        <h3>Your cards</h3>
+        <div id="hand" class="cards"><span class="muted">None yet. Take a territory in a turn to draw one.</span></div>
+      </section>
+      <section class="box">
+        <h3>Players, in turn order</h3>
+        <div id="players"></div>
+        <div id="continents" class="continents"></div>
+      </section>
     </aside>
   </div>
 
-  <section id="result" class="panel" hidden>
-    <p id="headline" class="big"></p>
-    <p id="length" class="muted"></p>
-    <p>Finishing order:</p>
-    <ol id="order" class="order"></ol>
-    <p class="muted">Check it against Python: <code id="check-cmd">python scripts/seed_result.py 0</code></p>
-  </section>
-
   <h2>Details</h2>
+  <p class="muted">
+    Blitz attacks use <strong>Balanced Blitz</strong>, SMG Studio's method from the RISK: Global Domination dice
+    code, used with SMG's permission (our own Python version). Single rolls use true-random dice.
+    This project isn't affiliated with or endorsed by Hasbro or SMG.
+  </p>
   <p id="versions" class="muted">Loading…</p>
   <p><a href="calibrate.html">Map calibration</a> <span class="muted">(where each marker goes)</span></p>
-  <p><button id="speed-test" disabled>Run speed test</button> <span class="muted">20 games in Python, without drawing</span></p>
+  <p><button id="speed-test" disabled>Run speed test</button> <span class="muted">20 random-bot games in Python, without drawing</span></p>
   <div id="speed-result"></div>
   <details>
-    <summary class="muted">Result as JSON (the same form as <code>python scripts/seed_result.py --json</code>)</summary>
+    <summary class="muted">Check results as JSON</summary>
     <pre id="result-json"></pre>
   </details>
 

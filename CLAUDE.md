@@ -233,10 +233,10 @@ risk-ai/
 ├── web/                      ← static site: HTML, CSS, JS and Pyodide
 │   ├── index.html            ← the game
 │   ├── calibrate.html        ← click each territory to record its position
-│   ├── app.js                ← the game page: replays bridge.py's frames on the map
+│   ├── app.js                ← the game page: shows HumanGame's views, sends your moves
 │   ├── calibrate.js          ← the calibration page's clicking, undo and saving
 │   ├── common.js             ← shared: loads Pyodide, reads map.json, fits the map
-│   ├── bridge.py             ← the page's own Python: drives engine and bots, returns JSON
+│   ├── bridge.py             ← the page's own Python: HumanGame (you v five bots), game logs
 │   ├── map.json              ← marker positions, as fractions of the map image (0 to 1)
 │   └── py/                   ← made by build_web.py, with manifest.json (Git ignores it)
 ├── scripts/build_web.py      ← copies engine/, bots/, models/ into web/py/
@@ -244,6 +244,7 @@ risk-ai/
 ├── scripts/random_games.py   ← plays 10,000 random games: bug hunt and games/sec
 ├── scripts/seed_result.py    ← one game's winner and finishing order, to compare with the page
 ├── scripts/check_browser.py  ← plays the page in headless Chrome and compares it with Python
+├── scripts/replay_log.py     ← replays a downloaded game log and checks the final state
 ├── models/                   ← small final models to ship (e.g. weights JSON)
 ├── assets/private/           ← app screenshots (Git ignores this; never public)
 └── runs/                     ← training outputs, checkpoints, logs (Git ignores this)
@@ -343,7 +344,7 @@ These are the yardstick for everything that follows.
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
-- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map (waiting for my clicks to fill `map.json`).
+- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map. Calibration done 2026-12-07. Step 3 done 2026-12-07: the page plays a whole game, me against five `RandomBot`s, with a game log to download and `scripts/replay_log.py` to replay it; checked in headless Chrome by clicking through whole games. Waiting for me to play a full game myself (section 11).
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
 - [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots.
@@ -418,7 +419,15 @@ These are the yardstick for everything that follows.
   - **The private map:** the app screenshot came as WebP, so `assets/private/map_source.webp` is the original and `assets/private/map.png` a PNG made with `sips`. Both are git-ignored, and tests check they're never tracked or copied into `web/`.
   - **`map.json`:** `{"x": …, "y": …}` for every territory id, as fractions of the image's width and height (0 to 1), one territory per line, in territory index order. It's either `{}` (not calibrated) or complete: saving refuses missing or unknown ids, values outside 0 to 1, and two territories within 1% of each other, which is nearly always a double click.
   - **The pages hold no map data:** both take territory names and order from the engine (`bridge.territories()`) through Pyodide, and positions from `map.json`.
-  - **The game page replays a finished game.** Python plays the whole game first, saving the board at the end of each round (`RandomGame.start_frame()` and `play_round()`). The page then replays those frames, with Play/Pause, a round slider and a speed slider (1 to 20 rounds a second). A captured territory's marker gets a dark ring for one frame. `?check=1` skips the replay and runs the speed test for `check_browser.py`.
+  - **The game page replays a finished game.** Python plays the whole game first, saving the board at the end of each round (`RandomGame.start_frame()` and `play_round()`). The page then replays those frames, with Play/Pause, a round slider and a speed slider (1 to 20 rounds a second). A captured territory's marker gets a dark ring for one frame. `?check=1` skips the replay and runs the speed test for `check_browser.py`. (Replaced by the playable game below.)
+  - **The game page is now a live game: me against five `RandomBot`s** (M3 step 3). `bridge.HumanGame(seed, human_seat=0)` holds it and replaces `RandomGame` and the replay. Its view gives the page everything as JSON, decided by the engine: the board, whose turn, the phase, armies to place, my cards, and `legal`, the moves for this phase taken from `legal_actions` (each attack with its most troops and dice and its Balanced Blitz win chance, the move-in fewest and most, and each territory's fortify targets). The page sends my moves as JSON to `act()`; the engine checks them and `step()` applies them, and a refused move changes nothing and comes back with the reason. `bot_step()` makes one bot move. The engine's rng is `default_rng(seed)` and the bots are `random_bots(seed, 6)`, as everywhere else.
+  - **Actions as JSON** live in `engine/actions.py`: `action_to_dict` and `action_from_dict`, e.g. `{"type": "place", "territory": 11, "armies": 3}`. `action_from_dict` checks only the shape (a known type, the right fields); `step()` checks the values, so there's one place that decides what's allowed.
+  - **`step_with_battle(state, action, rng)`** in `engine/game.py` is `step()` plus what an attack did (losses, and the dice of a single roll), so the page can show the dice. It draws the same random numbers as `step()`. Measured: no change in games per second.
+  - **The page never shows hidden information:** the view has my hand only, the bots' card counts, and "Bot 3 draws a card" without the card. The game log includes the final state (every hand and the draw pile), so the page offers it only once the game is over.
+  - **Game log format, version 1:** `format`, `version`, `seed`, `human_seat`, `players`, `rules`, `actions` (every move in order as `{"seat", "action"}`), `over`, `result` and `final_state` (`GameState.to_json()`). The page adds `made_with` (commit, Pyodide, Python and numpy versions, time saved). `scripts/replay_log.py` sets the game up from the seed and rules, replays every move with `step()` and checks it ends in the same state and result.
+  - **Names and colours:** I'm "You" and always red; the bots are "Bot 1" to "Bot 5" by seat, each with an AI badge (ground rule 7). `?seat=N` puts me in another seat.
+  - **Bots move one move at a time** with an adjustable delay (Bot speed, 0 to 1,000 ms, default 150). "Let a bot play my seat" hands my seat to its RandomBot (`autoplay_action()`). After I'm knocked out, "Finish the game now" plays the bots with no delay.
+  - **`check_browser.py` now plays a whole game by clicking:** in `?check=1` mode a RandomBot chooses each of my moves and the page makes it by clicking the highlighted markers and buttons and setting the sliders. Each click must make exactly that move. If a RandomBot makes every move for my seat, the game must be exactly game `seed` of `random_games.py`, with the same log (compared by SHA-256), and the log must replay exactly. Checked for deals 0, 1 and 7.
 
 ## 11. Things for me to check
 
@@ -432,6 +441,10 @@ The one running list. Claude adds items here and ticks them off once I've answer
 - [ ] **Keep SMG's permission in writing:** a short email or message from SMG saying the repo may use the Balanced Blitz method, saved somewhere safe, since the repo is public.
 - [x] **What the draw limit counts:** full rounds. `max_turns` is replaced by `max_rounds` (default 200), where a round is one turn for every player still in the game (section 4.4).
 - [x] **How we work:** in Claude Code inside VS Code (section 9). Connecting GitHub to Claude in claude.ai settings is optional.
+
+### Things to check in the web page
+
+- [ ] **Play a full game in the browser** (M3): `python scripts/serve_local.py`, then http://127.0.0.1:8000. Is anything confusing, slow or wrong? Download the log at the end and run `python scripts/replay_log.py` on it.
 
 ### Things to check in the app
 

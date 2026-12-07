@@ -4,17 +4,28 @@ engine/ and bots/.
 app.js loads this file into Pyodide after the files in web/py/. It holds the
 game, asks the bots for their moves, and hands JavaScript plain JSON to show.
 It never decides a rule: every move goes through ``engine.game.step``
-(CLAUDE.md ground rule 1).
+(CLAUDE.md ground rule 1), and everything the page may offer comes from
+``legal_actions`` and the other engine functions.
 
-``RandomGame(seed)`` plays exactly the game that ``scripts/seed_result.py``
-and game number ``seed`` in ``scripts/random_games.py`` play: the default
-RuleSet, the engine's rng ``default_rng(seed)`` and six RandomBots from
-``random_bots(seed, 6)``. tests/test_build_web.py checks that it matches
-``play_game`` move for move.
+- ``HumanGame(seed, human_seat=0)``: you against five RandomBots. Every
+  method returns a JSON string.
+- ``replay_log(log)`` and ``check_log(log)``: replay a downloaded game log
+  (scripts/replay_log.py uses them).
+- ``autoplay_game(seed)``: a whole HumanGame played through its JSON
+  interface, with a RandomBot in the human's seat. The page's check mode
+  does the same in the browser (scripts/check_browser.py).
+- ``speed_test(first_seed, games)``: times random games for the page.
+
+Seeding is the same everywhere: the engine's rng is ``default_rng(seed)`` and
+the bots come from ``random_bots(seed, 6)``. So a HumanGame whose human seat
+is autoplayed by its RandomBot is exactly game ``seed`` of
+scripts/random_games.py and scripts/seed_result.py.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import platform
 import time
@@ -22,11 +33,53 @@ import time
 import numpy as np
 
 from bots.random_bot import random_bots
-from engine.game import finishing_order, new_game, play_game, step, winner
-from engine.map_classic import CONTINENT_NAMES, NUM_TERRITORIES, TERRITORY_CONTINENT, TERRITORY_IDS, TERRITORY_NAMES
+from engine import battle
+from engine.actions import (
+    Attack,
+    Fortify,
+    IllegalActionError,
+    MoveIn,
+    Place,
+    SkipFortify,
+    SkipTrade,
+    TradeCards,
+    action_from_dict,
+    action_to_dict,
+    legal_actions,
+)
+from engine.cards import SYMBOL_NAMES, card_symbol, is_wild
+from engine.game import finishing_order, is_terminal, new_game, play_game, step, step_with_battle, winner
+from engine.map_classic import (
+    CONTINENT_BONUS,
+    CONTINENT_MASK,
+    CONTINENT_NAMES,
+    NUM_CONTINENTS,
+    NUM_TERRITORIES,
+    TERRITORY_CONTINENT,
+    TERRITORY_IDS,
+    TERRITORY_NAMES,
+)
 from engine.rules import RuleSet
+from engine.state import GameState
 
-MAX_MOVES = 1_000_000  # the same safety net as play_game
+#: Identifies a game log file; bump LOG_VERSION when its layout changes.
+LOG_FORMAT = "definitelynotrisk game log"
+LOG_VERSION = 1
+
+# Verbs for the game log: "You place" but "Bot 3 places".
+_THIRD_PERSON = {
+    "attack": "attacks",
+    "blitz": "blitzes",
+    "draw": "draws",
+    "fortify": "fortifies",
+    "knock": "knocks",
+    "lose": "loses",
+    "move": "moves",
+    "place": "places",
+    "take": "takes",
+    "trade": "trades",
+    "win": "wins",
+}
 
 
 def versions() -> str:
@@ -46,62 +99,505 @@ def territories() -> str:
     )
 
 
-class RandomGame:
-    """A 6-player game of RandomBots, played one round at a time so the page
-    can show progress. ``seconds`` counts only time spent in Python."""
+# ---- You against five bots ----------------------------------------------------
 
-    def __init__(self, seed: int) -> None:
-        start = time.perf_counter()
-        self.seed = int(seed)
+
+class HumanGame:
+    """One human against five RandomBots, for the game page.
+
+    Seat ``human_seat`` is the human; every other seat is a RandomBot, an AI,
+    and the page says so (ground rule 7). The engine's rng is
+    ``default_rng(seed)`` and the bots come from ``random_bots(seed, 6)``.
+
+    The page asks for ``view()``, which holds everything it shows and every
+    move it may offer, all worked out by the engine. It sends the human's
+    moves to ``act()`` as JSON, such as ``{"type": "place", "territory": 11,
+    "armies": 3}`` (``action_from_dict`` in engine/actions.py). The engine
+    checks each one and applies it with ``step()``; a move it refuses changes
+    nothing and comes back with the reason. ``bot_step()`` makes the next bot
+    move. Every method returns a JSON string.
+
+    ``autoplay_action()`` asks the RandomBot for the human's seat what it
+    would do. The page uses it for "let a bot play for me" and for its check
+    mode. If it makes every human move, the game is exactly game ``seed`` of
+    scripts/random_games.py.
+    """
+
+    def __init__(self, seed: int, human_seat: int = 0) -> None:
         self.rules = RuleSet()
-        self.bots = random_bots(self.seed, self.rules.num_players)
-        self.rng = np.random.default_rng(self.seed)
+        n = self.rules.num_players
+        if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+            raise ValueError(f"the seed must be a whole number, 0 or more, not {seed!r}")
+        if not isinstance(human_seat, int) or isinstance(human_seat, bool) or not 0 <= human_seat < n:
+            raise ValueError(f"the human's seat must be 0 to {n - 1}, not {human_seat!r}")
+        self.seed = seed
+        self.human_seat = human_seat
+        self.bots = random_bots(seed, n)  # bots[human_seat] only plays when autoplay asks it to
+        self.rng = np.random.default_rng(seed)
         self.state = new_game(self.rules, self.rng)
-        self.moves = 0
-        self.seconds = time.perf_counter() - start
+        self.actions: list[dict] = []  # {"seat", "action"} for every move, in order: the game log
+        self.autoplay_moves = 0
+
+    # -- What the page calls --
+
+    def start(self) -> str:
+        """The opening view, plus a log line saying whose turn it is."""
+        return json.dumps({"ok": True, "events": self._turn_start(self.state), "view": self._view()})
+
+    def view(self) -> str:
+        """Everything the page shows now (see ``_view``)."""
+        return json.dumps(self._view())
+
+    def act(self, text: str) -> str:
+        """Apply the human's move, sent as action JSON.
+
+        Returns ``{"ok": true, "events": [...], "view": {...}}``, or
+        ``{"ok": false, "error": "why"}`` with nothing changed.
+        """
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError) as err:
+            return _refuse(f"that isn't valid JSON: {err}")
+        state = self.state
+        if is_terminal(state):
+            return _refuse("the game is over")
+        if state.current_player != self.human_seat:
+            return _refuse(f"it's {self.name(state.current_player)}'s turn, not yours")
+        try:
+            events = self._apply(action_from_dict(data))
+        except IllegalActionError as err:
+            return _refuse(str(err))
+        return json.dumps({"ok": True, "events": events, "view": self._view()})
+
+    def bot_step(self) -> str:
+        """The bot whose turn it is makes one move. Same reply as ``act``."""
+        state = self.state
+        if is_terminal(state):
+            return _refuse("the game is over")
+        if state.current_player == self.human_seat:
+            return _refuse("it's your turn: the bots are waiting for you")
+        events = self._apply(self.bots[state.current_player].choose_action(state))
+        return json.dumps({"ok": True, "events": events, "view": self._view()})
+
+    def autoplay_action(self) -> str:
+        """The move the human's seat's RandomBot picks now, as
+        ``{"ok": true, "action": {...}}``. Send it to ``act()`` to play it."""
+        state = self.state
+        if is_terminal(state) or state.current_player != self.human_seat:
+            return _refuse("autoplay only moves for you, on your turn")
+        self.autoplay_moves += 1
+        return json.dumps({"ok": True, "action": action_to_dict(self.bots[self.human_seat].choose_action(state))})
+
+    def win_chance(self, source: int, target: int, commit: int) -> str:
+        """The chance that a blitz from ``source`` on ``target`` with
+        ``commit`` troops takes it, from ``battle.attacker_win_chance`` with
+        the game's dice mode (Balanced Blitz by default: SMG Studio's method,
+        used with permission)."""
+        state = self.state
+        options = self._attack_options() if self._humans_phase("attack") else {}
+        pair = options.get((source, target))
+        if pair is None:
+            return _refuse("that isn't an attack you can make now")
+        if isinstance(commit, bool) or not isinstance(commit, int) or not 1 <= commit <= pair["max_commit"]:
+            return _refuse(f"you can commit 1 to {pair['max_commit']} troops, not {commit!r}")
+        chance = battle.attacker_win_chance(commit, pair["defenders"], state.rules.dice_mode)
+        return json.dumps({"ok": True, "commit": commit, "win_chance": chance})
 
     def over(self) -> bool:
-        return self.state.phase == "game_over"
+        return is_terminal(self.state)
 
-    def start_frame(self) -> str:
-        """The board after setup, before anyone moves, as a JSON frame for round 0."""
-        return json.dumps(self._frame(0))
+    def your_turn(self) -> bool:
+        return not self.over() and self.state.current_player == self.human_seat
 
-    def play_round(self) -> str:
-        """Play until the next round starts or the game ends. Returns a JSON
-        frame for the round just played: the board at its end."""
-        start = time.perf_counter()
+    def log(self) -> str:
+        """The game log as JSON (see ``_log``)."""
+        return json.dumps(self._log())
+
+    def move_at(self, i: int) -> str:
+        """Move number ``i`` (0 is the first) as it went into the log,
+        ``{"seat", "action"}``, or null if there's no such move yet. The
+        page's check mode uses it to confirm each click made exactly the move
+        it meant to."""
+        return json.dumps(self.actions[i] if 0 <= i < len(self.actions) else None)
+
+    def log_summary(self) -> str:
+        """The number of moves and a fingerprint of the log, for comparing
+        the browser's game with Python's without sending the whole log."""
+        log = self._log()
+        return json.dumps({"actions": len(log["actions"]), "sha256": log_digest(log)})
+
+    def check_own_log(self) -> str:
+        """Replay this game's own log and say whether it ends the same way."""
+        return json.dumps(check_log(self._log()))
+
+    # -- Names --
+
+    def name(self, seat: int) -> str:
+        """"You" for the human, "Bot 3" for the bot in seat 3."""
+        return "You" if seat == self.human_seat else f"Bot {seat}"
+
+    def _obj(self, seat: int) -> str:
+        """The name in the middle of a sentence: "you" or "Bot 3"."""
+        return "you" if seat == self.human_seat else f"Bot {seat}"
+
+    def _does(self, seat: int, verb: str) -> str:
+        """"You place" or "Bot 3 places"."""
+        return f"{self.name(seat)} {verb if seat == self.human_seat else _THIRD_PERSON[verb]}"
+
+    def _loses(self, seat: int, n: int) -> str:
+        return f"{self._obj(seat)} {'lose' if seat == self.human_seat else 'loses'} {n}"
+
+    # -- The view --
+
+    def _humans_phase(self, phase: str) -> bool:
         state = self.state
-        this_round = state.round
-        while state.phase != "game_over" and state.round == this_round:
-            state = step(state, self.bots[state.current_player].choose_action(state), self.rng)
-            self.moves += 1
-            if self.moves >= MAX_MOVES:
-                raise RuntimeError(f"the game didn't end within {MAX_MOVES} moves")
-        self.state = state
-        self.seconds += time.perf_counter() - start
-        return json.dumps(self._frame(this_round))
+        return state.phase == phase and state.current_player == self.human_seat
 
-    def _frame(self, round_number: int) -> dict:
-        """The board now: players left; territories and armies for each seat;
-        and each territory's owner and armies, in territory index order."""
+    def _view(self) -> dict:
+        """Everything the page needs, decided by the engine. Bots' cards and
+        the draw pile stay hidden: the page sees only what a player at the
+        table could see (CLAUDE.md section 6)."""
         state = self.state
+        over = is_terminal(state)
+        yours = not over and state.current_player == self.human_seat
+        land, troops = state.territory_counts(), state.army_counts()
+        players = [
+            {
+                "seat": p,
+                "name": self.name(p),
+                "ai": p != self.human_seat,
+                "territories": int(land[p]),
+                "armies": int(troops[p]),
+                "cards": len(state.hands[p]),
+                "out": p in state.eliminated,
+            }
+            for p in range(state.num_players)
+        ]
+        continents = []
+        for c in range(NUM_CONTINENTS):
+            holders = set(state.owners[CONTINENT_MASK[c]].tolist())
+            continents.append(
+                {
+                    "name": CONTINENT_NAMES[c],
+                    "bonus": int(CONTINENT_BONUS[c]),
+                    "owner": holders.pop() if len(holders) == 1 else None,
+                }
+            )
         return {
-            "round": round_number,
-            "players_left": state.num_players - len(state.eliminated),
-            "territories": [int(x) for x in state.territory_counts()],
-            "armies": [int(x) for x in state.army_counts()],
-            "owners": [int(x) for x in state.owners],
-            "territory_armies": [int(x) for x in state.armies],
-            "over": self.over(),
+            "seed": self.seed,
+            "human_seat": self.human_seat,
+            "players": players,
+            "turn_order": list(state.turn_order),
+            "current_player": state.current_player,
+            "your_turn": yours,
+            "bot_to_move": not over and not yours,
+            "phase": state.phase,
+            "round": state.round,
+            "max_rounds": state.rules.max_rounds,
+            "turn": state.turn,
+            "armies_to_place": state.armies_to_place,
+            "owners": state.owners.tolist(),
+            "armies": state.armies.tolist(),
+            "continents": continents,
+            "hand": [self._card(c) for c in state.hands[self.human_seat]],
+            "dice_mode": state.rules.dice_mode,
+            "legal": self._legal() if yours else None,
+            "moves": len(self.actions),
+            "over": over,
+            "result": game_result(self.seed, state, len(self.actions)) if over else None,
         }
 
-    def result(self) -> str:
-        """The finished game's result as JSON, in the same form as
-        ``scripts/seed_result.py --json``."""
-        if not self.over():
-            raise ValueError("the game isn't over yet")
-        return json.dumps(game_result(self.seed, self.state, self.moves))
+    def _card(self, card: int) -> dict:
+        wild = is_wild(card)
+        return {
+            "id": card,
+            "symbol": SYMBOL_NAMES[card_symbol(card)],
+            "territory": None if wild else card,
+            "name": "Wild" if wild else TERRITORY_NAMES[card],
+            "yours": not wild and int(self.state.owners[card]) == self.human_seat,
+        }
+
+    def _legal(self) -> dict:
+        """The moves the human may make now, in a form the page can use,
+        all taken from ``legal_actions`` (the engine)."""
+        state = self.state
+        actions = legal_actions(state)
+        phase = state.phase
+        if phase == "trade":
+            sets = []
+            for a in actions:
+                if isinstance(a, TradeCards):
+                    # A preview: trades draw no random numbers, and this rng is thrown away anyway.
+                    after = step(state, a, np.random.default_rng(0))
+                    bonus = np.flatnonzero(after.armies != state.armies).tolist()
+                    sets.append(
+                        {
+                            "cards": list(a.cards),
+                            "armies": after.armies_to_place - state.armies_to_place,
+                            "bonus_territory": bonus[0] if bonus else None,
+                            "bonus_armies": int(after.armies[bonus[0]] - state.armies[bonus[0]]) if bonus else 0,
+                        }
+                    )
+            return {"sets": sets, "can_skip": any(isinstance(a, SkipTrade) for a in actions)}
+        if phase == "reinforce":
+            return {
+                "territories": sorted({a.territory for a in actions if isinstance(a, Place)}),
+                "armies_to_place": state.armies_to_place,
+            }
+        if phase == "attack":
+            options = list(self._attack_options(actions).values())
+            for o in options:
+                o["win_chance"] = battle.attacker_win_chance(o["max_commit"], o["defenders"], state.rules.dice_mode)
+            return {"attacks": options}
+        if phase == "move_in":
+            source, target, _ = state.pending_move_in
+            amounts = [a.armies for a in actions if isinstance(a, MoveIn)]
+            return {"source": source, "target": target, "min": min(amounts), "max": max(amounts)}
+        if phase == "fortify":
+            moves: dict[int, dict] = {}
+            for a in actions:
+                if isinstance(a, Fortify):
+                    moves.setdefault(a.source, {"source": a.source, "max": a.armies, "targets": []})["targets"].append(a.target)
+            return {"moves": list(moves.values())}
+        raise ValueError(f"unknown phase {phase!r}")
+
+    def _attack_options(self, actions=None) -> dict:
+        """Each attack the human can make, keyed by (source, target), with
+        the most troops a blitz can commit and the most dice a single roll
+        can use (from ``legal_actions``)."""
+        state = self.state
+        options: dict[tuple[int, int], dict] = {}
+        for a in legal_actions(state) if actions is None else actions:
+            if isinstance(a, Attack):
+                o = options.setdefault(
+                    (a.source, a.target),
+                    {
+                        "source": a.source,
+                        "target": a.target,
+                        "defender": int(state.owners[a.target]),
+                        "defenders": int(state.armies[a.target]),
+                    },
+                )
+                if a.blitz:
+                    o["max_commit"] = a.commit
+                else:
+                    o["max_dice"] = a.dice
+        return options
+
+    # -- Moves and what they did --
+
+    def _apply(self, action) -> list[dict]:
+        """Apply one move for whoever's turn it is, log it, and describe it."""
+        before = self.state
+        after, fight = step_with_battle(before, action, self.rng)  # raises IllegalActionError, changing nothing
+        self.state = after
+        self.actions.append({"seat": before.current_player, "action": action_to_dict(action)})
+        return self._describe(before, action, after, fight)
+
+    def _describe(self, before: GameState, action, after: GameState, fight) -> list[dict]:
+        """Lines for the page's game log, e.g. "Bot 3 takes Brazil from you".
+        Each is ``{"kind", "seat", "text", "territories"}`` plus details for
+        attacks. Only says what everyone at the table could see."""
+        seat = before.current_player
+        events: list[dict] = []
+
+        def add(kind: str, text: str, places=(), **details) -> None:
+            events.append({"kind": kind, "seat": seat, "text": text, "territories": [int(t) for t in places], **details})
+
+        if isinstance(action, TradeCards):
+            gain = after.armies_to_place - before.armies_to_place
+            cards = ", ".join(_card_label(c) for c in action.cards)
+            text = f"{self._does(seat, 'trade')} {cards} for {gain} armies"
+            bonus = np.flatnonzero(after.armies != before.armies).tolist()
+            for t in bonus:
+                text += f", +{int(after.armies[t] - before.armies[t])} on {TERRITORY_NAMES[t]}"
+            add("trade", text, bonus)
+        elif isinstance(action, Place):
+            t = int(action.territory)
+            add("place", f"{self._does(seat, 'place')} {int(action.armies)} on {TERRITORY_NAMES[t]}", [t])
+        elif isinstance(action, Attack):
+            source, target = int(action.source), int(action.target)
+            defender = int(before.owners[target])
+            where = f"{TERRITORY_NAMES[target]} from {TERRITORY_NAMES[source]}"
+            losses = f"{self._loses(seat, fight.attacker_losses)}, {self._loses(defender, fight.defender_losses)}"
+            if action.blitz:
+                text = f"{self._does(seat, 'blitz')} {where}: {losses}"
+            else:
+                dice = f"{'-'.join(map(str, fight.attacker_dice))} v {'-'.join(map(str, fight.defender_dice))}"
+                text = f"{self._does(seat, 'attack')} {where}, rolling {dice}: {losses}"
+            add(
+                "attack",
+                text,
+                [source, target],
+                defender=defender,
+                source=source,
+                target=target,
+                blitz=bool(action.blitz),
+                attacker_dice=list(fight.attacker_dice),
+                defender_dice=list(fight.defender_dice),
+                attacker_losses=fight.attacker_losses,
+                defender_losses=fight.defender_losses,
+                captured=fight.captured,
+            )
+            if fight.captured:
+                add("capture", f"{self._does(seat, 'take')} {TERRITORY_NAMES[target]} from {self._obj(defender)}", [target], defender=defender)
+                if defender in after.eliminated and defender not in before.eliminated:
+                    text = f"{self._does(seat, 'knock')} {self._obj(defender)} out"
+                    taken = len(before.hands[defender])
+                    if taken:
+                        whose = "your" if defender == self.human_seat else "their"
+                        text += f" and {'take' if seat == self.human_seat else 'takes'} {whose} {taken} card{'s' * (taken != 1)}"
+                    add("knockout", text, defender=defender)
+        elif isinstance(action, MoveIn):
+            _, target, _ = before.pending_move_in
+            add("move_in", f"{self._does(seat, 'move')} {int(action.armies)} into {TERRITORY_NAMES[target]}", [target])
+        elif isinstance(action, Fortify):
+            source, target = int(action.source), int(action.target)
+            add(
+                "fortify",
+                f"{self._does(seat, 'move')} {int(action.armies)} from {TERRITORY_NAMES[source]} to {TERRITORY_NAMES[target]}",
+                [source, target],
+            )
+
+        # Fortifying or skipping it ends the turn, which may draw a card. Only
+        # the drawer sees which card it is.
+        if isinstance(action, Fortify | SkipFortify) and len(after.hands[seat]) > len(before.hands[seat]):
+            if seat == self.human_seat:
+                add("card", f"You draw a card: {_card_label(after.hands[seat][-1])}")
+            else:
+                add("card", f"{self._does(seat, 'draw')} a card")
+        if is_terminal(after):
+            champion = winner(after)
+            if champion is None:
+                add("game_over", f"The game ends in a draw: round {after.rules.max_rounds} was the last")
+            else:
+                ending = "You own" if champion == self.human_seat else "It owns"
+                add("game_over", f"{self._does(champion, 'win')}! {ending} all {NUM_TERRITORIES} territories")
+        elif after.turn != before.turn:
+            events += self._turn_start(after)
+        return events
+
+    def _turn_start(self, state: GameState) -> list[dict]:
+        seat = state.current_player
+        whose = "Your" if seat == self.human_seat else f"Bot {seat}'s"
+        text = f"Round {state.round}: {whose} turn, {state.armies_to_place} armies to place"
+        return [{"kind": "turn", "seat": seat, "text": text, "territories": []}]
+
+    # -- The log --
+
+    def _log(self) -> dict:
+        """The game log: the seed, the rules and every move in order, plus
+        how it ended. ``scripts/replay_log.py`` replays it. The final state
+        shows every hand and the draw pile, so the page offers the log only
+        once the game is over."""
+        state = self.state
+        over = is_terminal(state)
+        return {
+            "format": LOG_FORMAT,
+            "version": LOG_VERSION,
+            "seed": self.seed,
+            "engine_rng": "numpy.random.default_rng(seed)",
+            "human_seat": self.human_seat,
+            "players": ["human" if p == self.human_seat else "RandomBot" for p in range(state.num_players)],
+            "autoplay_moves": self.autoplay_moves,
+            "rules": dataclasses.asdict(self.rules),
+            "actions": self.actions,
+            "over": over,
+            "result": game_result(self.seed, state, len(self.actions)) if over else None,
+            "final_state": json.loads(state.to_json()),
+        }
+
+
+def _refuse(reason: str) -> str:
+    return json.dumps({"ok": False, "error": reason})
+
+
+def _card_label(card: int) -> str:
+    """"Brazil (artillery)" or "a wild card"."""
+    return "a wild card" if is_wild(card) else f"{TERRITORY_NAMES[card]} ({SYMBOL_NAMES[card_symbol(card)]})"
+
+
+# ---- Game logs ------------------------------------------------------------------
+
+
+class ReplayError(ValueError):
+    """A game log that can't be replayed. The message says why."""
+
+
+def log_digest(log: dict) -> str:
+    """A SHA-256 fingerprint of a game log, the same on any computer."""
+    text = json.dumps(log, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def replay_log(log: dict) -> GameState:
+    """Replay a game log from the start and return the state it ends in.
+
+    Sets the game up from the log's seed and rules, exactly as HumanGame did,
+    then applies every logged move with ``step()``. Each move must be by the
+    player whose turn it was and must be allowed, or ``ReplayError`` says
+    which move went wrong.
+    """
+    if not isinstance(log, dict) or log.get("format") != LOG_FORMAT:
+        raise ReplayError(f"this isn't a game log from the game page (its format should be {LOG_FORMAT!r})")
+    if log.get("version") != LOG_VERSION:
+        raise ReplayError(f"this log is version {log.get('version')!r}; this code reads version {LOG_VERSION}")
+    try:
+        rules = RuleSet(**log["rules"])
+        seed = log["seed"]
+        rng = np.random.default_rng(seed)
+        moves = list(log["actions"])
+    except (KeyError, TypeError, ValueError) as err:
+        raise ReplayError(f"the log's seed, rules or actions are missing or broken: {err}") from None
+    state = new_game(rules, rng)
+    for i, entry in enumerate(moves, 1):
+        if not isinstance(entry, dict):
+            raise ReplayError(f"move {i} isn't a {{\"seat\", \"action\"}} object: {entry!r}")
+        if is_terminal(state):
+            raise ReplayError(f"move {i}: the game was already over")
+        if entry.get("seat") != state.current_player:
+            raise ReplayError(f"move {i} is by seat {entry.get('seat')!r}, but it was seat {state.current_player}'s turn")
+        try:
+            state = step(state, action_from_dict(entry.get("action")), rng)
+        except IllegalActionError as err:
+            raise ReplayError(f"move {i} {json.dumps(entry.get('action'))} was refused: {err}") from None
+    return state
+
+
+def check_log(log: dict) -> dict:
+    """Replay ``log`` and compare the end with what the log recorded.
+
+    Returns ``{"actions", "over", "same_state", "same_result", "result"}``.
+    """
+    state = replay_log(log)
+    over = is_terminal(state)
+    result = game_result(log["seed"], state, len(log["actions"])) if over else None
+    return {
+        "actions": len(log["actions"]),
+        "over": over,
+        "same_state": json.loads(state.to_json()) == log.get("final_state"),
+        "same_result": result == log.get("result") and over == log.get("over"),
+        "result": result,
+    }
+
+
+def autoplay_game(seed: int, human_seat: int = 0) -> HumanGame:
+    """Play a whole HumanGame through its JSON interface, with the RandomBot
+    for the human's seat choosing every human move: the same steps the
+    page's check mode takes in the browser."""
+    game = HumanGame(seed, human_seat)
+    while not game.over():
+        if game.your_turn():
+            move = json.loads(game.autoplay_action())
+            reply = json.loads(game.act(json.dumps(move["action"])))
+        else:
+            reply = json.loads(game.bot_step())
+        if not reply["ok"]:
+            raise RuntimeError(f"move {len(game.actions) + 1} was refused: {reply['error']}")
+    return game
+
+
+# ---- Random games, for checking and timing ----------------------------------------
 
 
 def game_result(seed: int, state, moves: int) -> dict:

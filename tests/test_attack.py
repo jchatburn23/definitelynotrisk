@@ -25,7 +25,7 @@ from engine.actions import (
 )
 from engine.battle import DICE_MODES
 from engine.cards import set_value, valid_sets
-from engine.game import finishing_order, is_terminal, new_game, step, winner
+from engine.game import finishing_order, is_terminal, new_game, step, step_with_battle, winner
 from engine.rules import RuleSet
 from engine.state import GameState
 
@@ -567,3 +567,67 @@ def test_fuzz_thousands_of_random_moves_within_one_turn():
     assert stats["moves"] >= 5_000, stats
     for event in ("captures", "knockouts", "forced trades", "wins"):
         assert stats[event] >= 5, stats
+
+
+# --- step_with_battle: what an attack did, for the web page -------------------
+
+
+def test_step_with_battle_reports_a_single_rolls_dice_and_losses():
+    state = scene(10, 5)
+    new, fight = step_with_battle(state, Attack(ALASKA, KAMCHATKA, blitz=False, dice=3), FixedDice([6, 2, 4], [5, 3]))
+    assert fight.attacker_dice == (6, 4, 2) and fight.defender_dice == (5, 3)
+    assert (fight.attacker_losses, fight.defender_losses, fight.captured) == (0, 2, False)
+    assert new.armies[ALASKA] == 10 and new.armies[KAMCHATKA] == 3
+
+
+def test_step_with_battle_reports_a_capture():
+    new, fight = step_with_battle(scene(10, 1), Attack(ALASKA, KAMCHATKA, blitz=False, dice=2), FixedDice([6, 6], [1]))
+    assert fight == (0, 1, (6, 6), (1,), True)
+    assert new.phase == "move_in"
+
+
+def test_step_with_battle_reports_a_blitz_without_dice():
+    state = scene(30, 4)
+    new, fight = step_with_battle(state, Attack(ALASKA, KAMCHATKA), np.random.default_rng(3))
+    assert fight.attacker_dice == () and fight.defender_dice == ()
+    assert fight.captured == (new.owners[KAMCHATKA] == 0)
+    assert state.armies[ALASKA] - new.armies[ALASKA] == fight.attacker_losses
+    assert fight.defender_losses == (4 if fight.captured else state.armies[KAMCHATKA] - new.armies[KAMCHATKA])
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_step_with_battle_is_the_same_game_as_step(seed):
+    """Same new states and the same random numbers drawn, for every kind of move."""
+    from bots.random_bot import random_bots
+
+    rules = RuleSet()
+    rng_a, rng_b = np.random.default_rng(seed), np.random.default_rng(seed)
+    state_a, state_b = new_game(rules, rng_a), new_game(rules, rng_b)
+    bots = random_bots(seed, 6)
+    attacks = 0
+    while state_a.phase != "game_over":
+        action = bots[state_a.current_player].choose_action(state_a)
+        before = state_a
+        state_a = step(state_a, action, rng_a)
+        state_b, fight = step_with_battle(state_b, action, rng_b)
+        assert state_a == state_b
+        if isinstance(action, Attack):
+            attacks += 1
+            defender_left = 0 if fight.captured else int(state_b.armies[action.target])
+            assert int(before.armies[action.target]) - fight.defender_losses == defender_left
+            if not action.blitz:
+                assert len(fight.attacker_dice) == action.dice
+                assert len(fight.defender_dice) == min(2, int(before.armies[action.target]))
+                assert fight.attacker_losses + fight.defender_losses == min(len(fight.attacker_dice), len(fight.defender_dice))
+        else:
+            assert fight is None
+    assert rng_a.random() == rng_b.random()
+    assert attacks > 100
+
+
+def test_step_with_battle_refuses_what_step_refuses():
+    state = scene(1, 5)
+    with pytest.raises(IllegalActionError, match="only 1 army"):
+        step_with_battle(state, Attack(ALASKA, KAMCHATKA), np.random.default_rng(0))
+    with pytest.raises(IllegalActionError, match="isn't allowed in the attack phase"):
+        step_with_battle(state, MoveIn(3), np.random.default_rng(0))

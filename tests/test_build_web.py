@@ -4,8 +4,8 @@
   model files once there are any, and never anything from assets/private/
   or runs/, even through a link. The private map images are git-ignored and
   never end up anywhere in web/.
-- web/bridge.py, which the page runs, plays exactly the game that
-  play_game and scripts/seed_result.py play for the same seed.
+- web/bridge.py's territory list and speed test, which the page uses.
+  tests/test_human_game.py tests its HumanGame.
 """
 
 from __future__ import annotations
@@ -20,13 +20,13 @@ import numpy as np
 import pytest
 
 from bots.random_bot import RandomBot, random_bots
-from engine.game import finishing_order, new_game, play_game, winner
-from engine.map_classic import CONTINENT_NAMES, NUM_TERRITORIES, TERRITORY_CONTINENT, TERRITORY_IDS, TERRITORY_NAMES
+from engine.game import finishing_order, play_game, winner
+from engine.map_classic import CONTINENT_NAMES, TERRITORY_CONTINENT, TERRITORY_IDS, TERRITORY_NAMES
 from engine.rules import RuleSet
 from scripts.build_web import MANIFEST, BuildError, build
 from scripts.check_browser import parse_console_line
 from scripts.seed_result import seed_result
-from web.bridge import RandomGame, speed_test, territories
+from web.bridge import speed_test, territories
 
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = b"PRIVATE: must never reach web/py"
@@ -259,45 +259,6 @@ def test_a_refused_build_leaves_the_last_build_alone(project):
 # ---- web/bridge.py plays the same game as Python ----------------------------
 
 
-@pytest.mark.parametrize("seed", [0, 1, 7])
-def test_bridge_plays_the_same_game_as_play_game(seed):
-    game = RandomGame(seed)
-    start = json.loads(game.start_frame())
-    rows = []
-    while not game.over():
-        rows.append(json.loads(game.play_round()))
-    rules = RuleSet()
-    state, moves = play_game(rules, random_bots(seed, rules.num_players), np.random.default_rng(seed))
-    assert game.state == state
-    assert game.moves == moves
-    assert json.loads(game.result()) == seed_result(seed)
-
-    assert [r["round"] for r in rows] == list(range(1, state.round + 1))
-    assert [r["over"] for r in rows] == [False] * (len(rows) - 1) + [True]
-    assert rows[-1]["territories"] == state.territory_counts().tolist()
-    assert rows[-1]["armies"] == state.army_counts().tolist()
-    assert rows[-1]["owners"] == state.owners.tolist()
-    assert rows[-1]["territory_armies"] == state.armies.tolist()
-
-    first = new_game(rules, np.random.default_rng(seed))
-    assert start["round"] == 0 and start["over"] is False
-    assert start["owners"] == first.owners.tolist()
-    assert start["territory_armies"] == first.armies.tolist()
-    assert start["players_left"] == rules.num_players
-    for before, after in zip(rows, rows[1:]):
-        assert after["players_left"] <= before["players_left"]
-    for r in [start] + rows:
-        assert len(r["owners"]) == len(r["territory_armies"]) == NUM_TERRITORIES
-        assert all(a >= 1 for a in r["territory_armies"])
-        assert r["territories"] == [r["owners"].count(seat) for seat in range(rules.num_players)]
-        assert r["armies"] == [
-            sum(a for o, a in zip(r["owners"], r["territory_armies"]) if o == seat) for seat in range(rules.num_players)
-        ]
-        assert sum(r["territories"]) == NUM_TERRITORIES
-        assert r["players_left"] == sum(t > 0 for t in r["territories"])
-        assert all(a >= t for a, t in zip(r["armies"], r["territories"]))
-
-
 def test_bridge_result_matches_seed_result_fields():
     rules = RuleSet()
     state, moves = play_game(rules, random_bots(5, rules.num_players), np.random.default_rng(5))
@@ -319,11 +280,6 @@ def test_territories_come_from_the_engine():
     assert [t["name"] for t in listed] == list(TERRITORY_NAMES)
     assert [t["continent"] for t in listed] == [CONTINENT_NAMES[c] for c in TERRITORY_CONTINENT]
     assert listed[TERRITORY_IDS.index("new_guinea")]["name"] == "Papua New Guinea"
-
-
-def test_no_result_before_the_end():
-    with pytest.raises(ValueError, match="isn't over"):
-        RandomGame(0).result()
 
 
 def test_speed_test_plays_the_same_games():
