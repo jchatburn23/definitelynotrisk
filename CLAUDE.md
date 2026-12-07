@@ -346,6 +346,8 @@ These are the yardstick for everything that follows.
 - **Where the work happens:** code is written in **Claude Code inside VS Code** on my Mac, which edits the files, runs the tests and makes the commits there. The claude.ai project is for planning, research and decisions.
 - In the **chat project** (not Claude Code), give me **copy-paste prompts for Claude Code** and exact terminal commands, and explain in plain English what they do.
 - In **Claude Code**, run `pytest` after each change, and fix failures before saying something works.
+- **Save the test output for the chat project:** run the tests as `conda run -n risk python -m pytest 2>&1 | tee runs/pytest-latest.txt`, so Claude in the claude.ai project can read the result. (`runs/` is git-ignored.)
+- **The chat project can read `~/Code/risk-ai` directly** through the Claude desktop app, while the app is open and online on my Mac. Folder access is given per chat, so a new chat asks for it again. It can read files, test output and git history, and clone the public repo to run the tests itself.
 - **Run every Python command in the `risk` environment.** Claude Code's shell doesn't use the interpreter picked in VS Code, so run tests as `conda run -n risk python -m pytest` (if `conda` isn't found, use `/opt/anaconda3/bin/conda`, or call `/opt/anaconda3/envs/risk/bin/python` directly). Install packages only into `risk`, with `-c conda-forge --override-channels`, and only after asking.
 - **Ask before adding a dependency.** Never add one to `engine/` beyond numpy.
 - **Don't** hard-code map data in the web page, **don't** commit anything in `assets/private/` or `runs/` or any file over 50 MB, and **don't** add server-side code unless we decide to.

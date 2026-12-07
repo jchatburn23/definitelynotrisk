@@ -22,5 +22,8 @@ __pycache__/
 # Personal editor settings
 .vscode/
 
+# Personal Claude Code permission choices
+.claude/settings.local.json
+
 # macOS
 .DS_Store
