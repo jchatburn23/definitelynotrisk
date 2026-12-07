@@ -160,16 +160,56 @@ Answered on 2026-12-07, from my own checks in the app and from SMG's help pages 
 - [ ] **Territory bonus with fixed cards:** SMG describes the +2 armies for owning a territory on a traded card only in its progressive-cards paragraph. Kept as a setting, `territory_card_bonus`, on by default (classic rules) until checked in the app.
 - [ ] **Wild cards:** SMG says there's one card per territory (42) plus jokers, without saying how many jokers. We use 2 (classic) until checked.
 - [x] **Fortify:** `connected`, along a chain of your own territories, once per turn. Confirmed in the app.
-- [x] **Neutral player:** none in 1v1. Confirmed in the app.
+- [x] **Neutral player:** none. Confirmed in the app for 1v1; 6-player FFA has no spare territories to give one.
 - [ ] **Starting armies:** not published anywhere. Defaults are the classic numbers, 20 each with 6 players and 40 each in 1v1, until checked in the app (section 11).
-- [x] **Setup:** the app has auto setup (random territories and troops) and manual placement. We use auto setup: territories are dealt at random, 21 each, and starting armies are spread at random (`setup_mode = "random"`, section 4.4). Confirmed by me.
+- [x] **Setup:** the app has auto setup (random territories and troops) and manual placement. We use auto setup: territories are dealt at random (7 each with 6 players) and starting armies are spread at random (`setup_mode = "random"`, section 4.4). Confirmed by me.
 - [ ] **Territory names:** the app uses the section 4.1 names, except that it appears to call New Guinea "Papua New Guinea". The only list built from the app (a JetPunk quiz) says so, and SMG's pages don't list names. The display name is changed; the id stays `new_guinea`.
 - [x] **Draft:** at least 3 armies, `territories // 3`, plus bonuses for continents owned at the start of the turn, plus cards. Matches section 4.2 (SMG "WIKI - Draft").
-- [x] **Blitz:** I want **Balanced Blitz** (default), with true random as an option. SMG published the app's dice code, Balanced Blitz included, at github.com/smgstudio/risk-dice (as of app version 3.3). Its v3.20 update (Steam news, April 2025) only changed how very large battles (over 2,000 troops) are estimated, "nothing to do with the balancing algorithm itself", so for real games the published method is exact. An independent Python version reproduced every published number we checked: SMG's README examples (3 v 2 round odds; 49 attackers needed for an 80% balanced win against 50), and the fan wiki's 1 attacker v 1 (41.7% true random, 36.5% balanced) and 3 v 1 (91.6% true random, 100% balanced). SMG's licence lets us read that code but not reproduce or publish any part of it, so how we include it in the public repo is waiting on me (section 11).
+- [x] **Blitz:** I want **Balanced Blitz** (default), with true random as an option. SMG published the app's dice code, Balanced Blitz included, at github.com/smgstudio/risk-dice (as of app version 3.3). Its v3.20 update (Steam news, April 2025) only changed how very large battles (over 2,000 troops) are estimated, "nothing to do with the balancing algorithm itself", so for real games the published method is exact. An independent Python version reproduced every published number we checked: SMG's README examples (3 v 2 round odds; 49 attackers needed for an 80% balanced win against 50), and the fan wiki's 1 attacker v 1 (41.7% true random, 36.5% balanced) and 3 v 1 (91.6% true random, 100% balanced). SMG's public licence on that code only allows evaluation, but **SMG has given me permission to use the method** (through a developer there, 2026-12-07). We write our own Python version, credit SMG wherever it's used, and never copy SMG's files into the repo. The exact method is in section 4.7.
 - [x] **Blitz details:** the app's slider for how many troops to commit is our blitz stop limit. After a blitz capture with 3 or more attacking troops, at least 3 move in, which matches section 4.2. Manual rolls always use true-random dice, even in Balanced Blitz games.
 - [x] **Fog of war:** off.
 
 When a rule is still unclear, check this list and ask me. Don't guess.
+
+### 4.7 Balanced Blitz (SMG's method, used with permission)
+
+The method is SMG Studio's, from the RISK: Global Domination dice code (github.com/smgstudio/risk-dice), used with SMG's permission and credited wherever it appears. Only blitz uses it; single rolls are always true random.
+
+**Inputs.** `A` = attacking troops that take part (the territory's armies minus the one that stays behind), `D` = defending troops. Every round the attacker rolls `min(3, A)` dice and the defender rolls `min(2, D)`; dice are compared in pairs and ties go to the defender.
+
+**Step 0: the exact true-random table.** Work out the probability of every final result by following every round (dynamic programming, cached by `(A, D)`):
+
+- `att_win[i]` = P(attacker wins, having lost `i` troops), for `i = 0 … A−1`
+- `def_win[j]` = P(defender wins, having lost `j` troops), for `j = 0 … D−1`
+- `W = sum(att_win)`, `L = sum(def_win)`, and `W + L = 1`.
+
+Then apply four adjustments, in this order, with SMG's default settings:
+
+1. **Win-chance cutoff (5%).** If `W ≤ 0.05`, the attacker can't win: set every `att_win` to 0 and rescale `def_win` to sum to 1. If `L ≤ 0.05`, do the reverse.
+2. **Win-chance power (1.3).** New totals: `W' = W^1.3 / (W^1.3 + L^1.3)` and `L' = L^1.3 / (W^1.3 + L^1.3)`. Rescale `att_win` to sum to `W'` and `def_win` to sum to `L'`.
+3. **Outcome cutoff (10%).** Lay every result on one line, from best for the attacker to best for the defender: `att_win[0], att_win[1], …, att_win[A−1], def_win[D−1], …, def_win[1], def_win[0]`. From each end, remove 0.10 of probability: set results to 0 working inwards until the running total passes 0.10, and reduce that last result by just enough that exactly 0.10 has gone. Then rescale the whole line to sum to 1 again (each side keeps its share).
+4. **Outcome power (1.8).** Raise every result's probability to the power 1.8, then rescale each side back to the total it had after step 3, so this step doesn't change the win chance.
+
+**Rescaling, as SMG does it:** to rescale a list to a target total, multiply each entry by target ÷ current sum. If the target is 0, set every entry to 0. If the current sum is 0 but the target isn't, share the target equally.
+
+One random number then picks the final result from the adjusted table.
+
+**Test values** (checked against an independent version on 2026-12-07; TR = true random, BB = balanced):
+
+| Check | Expected |
+|---|---|
+| One round, 3 v 2: P(attacker loses 2) | 0.2925668724279835 (= 2275/7776) |
+| A=1, D=1: attacker win chance | TR 0.416667, BB 0.365447 |
+| A=2, D=1 | TR 0.754244, BB 0.888993 |
+| A=3, D=1 | TR 0.916375, BB 1.0; BB attacker loses 0 / 1 / 2 troops with 0.869079 / 0.130758 / 0.000163 |
+| A=5, D=5 | TR 0.506203, BB 0.510079 |
+| A=10, D=10 | TR 0.567593, BB 0.609377 |
+| A=10, D=1 | BB attacker never loses more than 2: 0.837015 / 0.161632 / 0.001353 |
+| A=48 and A=49, D=50 | BB 0.770980 and 0.821470 (SMG: 49 is the fewest attackers for an 80% balanced win against 50) |
+
+Also test that every adjusted table sums to 1, has no negative entries, and that true-random tables match a fixed-seed simulation within about 1%.
+
+**Not yet matched:** the app's attack-limit slider. Until we match it exactly, a stop limit means committing only that many troops (`A` = troops committed). The app also estimates battles over 2,000 troops; we always calculate exactly, which can differ from the app only in those huge battles.
 
 ## 5. Architecture and folder layout
 
@@ -231,81 +271,79 @@ risk-ai/
   - Neural bots ship as weights in a `.npz` file, run with numpy only. PyTorch can't run in the browser.
 - **Game logs:** the page has a "Download game log (JSON)" button. A proper backend for collecting human games can come later.
 
-## 6. AI roadmap
+## 6. AI roadmap (6-player FFA)
+
+Chosen on 2026-12-07: **option A, social rule-based bots tuned by evolution**. Options B and D below are possible later stages.
 
 ### Stage 0: baselines
 
 - `RandomBot` plays a random legal move.
-- `GreedyBot` follows simple fixed rules, such as reinforcing borders, attacking when it has at least 1.5 times the defender's armies, and going for the easiest continent.
+- `GreedyBot` follows simple fixed rules: reinforce borders, attack when the blitz win chance is high, and go for the easiest continent.
+- **Personality bots** are `HeuristicBot`s (Stage 1) with hand-set weights that play in recognisable styles: aggressive, turtle, "good neighbour" (tit-for-tat), leader-basher and opportunist. They make the training tables varied, so social play actually matters.
 
 These are the yardstick for everything that follows.
 
-### Stage 1: evolution (the bot that improves step by step)
+### Stage 1 (current): social rule-based bot + evolution
 
-- `HeuristicBot(weights)` scores each possible move with a weighted sum of about 10–30 features. Examples:
-  - Progress towards owning each continent
-  - How exposed its borders are
-  - The army ratio for an attack
-  - How many cards each player holds
-  - Threats to the opponent's continents
-- **Evolve the weights:**
-  - Start with a population of 32–64 weight sets.
-  - Each generation, play many 1v1 games. Dice are noisy, so use the same seeds for both sides, swap who goes first, and play 100 or more games per pairing.
-  - Fitness is the win rate against a mix of:
-    - The current population
-    - A **hall of fame** of past champions (this stops the bots going round in circles)
-    - The fixed baselines
-  - Keep the best, then mutate and recombine the rest. CMA-ES (the `cma` package) is a strong default for tuning numeric weights. A simple genetic algorithm is a fine alternative.
-- **Show the progress:** play each generation's champion against the fixed baselines (win rate with 95% confidence interval) and keep an Elo ladder across generations. That produces the "it gets better over time" chart for the write-up.
+- `HeuristicBot(weights)` scores every option at each small decision (section 5.1) with a weighted sum of roughly 20–40 features:
+  - **Board:** progress towards each continent, how exposed my borders are, the exact blitz win chance and expected losses of each attack (section 4.7), cards held and the value of a trade.
+  - **Threats and the leader:** each opponent's strength (territories, armies, income per turn), who's leading, who threatens my continents, and how close anyone is to winning.
+  - **Not too greedy:** penalties for thin borders after attacking, for breaking several players' bonuses at once, and for becoming the obvious leader too early.
+  - **Relationships and memory**, kept for each opponent: attacks they made on me and I made on them (fading over time), how many turns our shared border has been quiet (a truce), truces they broke, and who broke my continent bonus. These drive reciprocity: leave quiet neighbours alone, hit back at aggressors, join in against the leader, and don't hand someone else the win (no kingmaking).
+- **Memory only uses what a human could see.** A `Memory` object is updated from the public game log after every move. No peeking at hidden information, such as other players' card types (section 11).
+- **Evolving the weights:**
+  - CMA-ES (the `cma` package, training code only) or a simple genetic algorithm, with a population of 32–64 weight sets.
+  - Each generation plays many 6-player games. Tables mix members of the population, a **hall of fame** of past champions (this stops the bots going round in circles) and the baseline and personality bots.
+  - Fair games: rotate seats, and use the same seeds when comparing weight sets.
+  - Fitness is the win rate, with average finishing position as a tie-break (finishing order is the order of elimination).
+- **Show the progress:** each generation's champion plays fixed tables of baseline and personality bots. Report the win rate with its 95% confidence interval and the average finishing position, and keep a TrueSkill or Elo rating across generations. That gives the "it gets better over time" chart for the write-up.
+- **Explain big decisions:** the bot can log why it did something ("left Blue alone: 6 quiet turns"), for debugging and the write-up.
 - **Use every CPU core** for games (`multiprocessing`). The same code scales to the HPC cluster later.
 
-### Stage 2: neural networks and self-play
+### Possible later stages (not chosen yet)
 
-- **Option A:** PPO self-play that's told which moves are illegal. Use CleanRL's single-file PPO, or MaskablePPO from sb3-contrib, behind a Gymnasium or PettingZoo wrapper.
-- **Option B:** neuroevolution, which evolves a small neural network's weights with evolution strategies. It follows naturally from Stage 1 and runs well on many CPUs.
-- **Opponent pool:** train against saved past versions as well as the current one, so the AI doesn't forget earlier strategies or go round in circles.
-- **Network inputs:**
-  - For each territory: who owns it, how many armies, and which continent it's in.
-  - For the whole game: the turn phase, cards held, and the progressive set counter.
-- **Network size:** a small MLP is enough for the fixed classic map. Consider a graph network only if more maps are added.
-- **Training on the Mac:** PyTorch can use the Mac's built-in GPU (`device="mps"`).
+- **B. Value network + exact dice lookahead:** a small network predicts each player's chance of winning from the board plus the memory features. It's trained by self-play (TD(λ)) against a league that includes the Stage 1 bots. The AI picks the turn plan with the best expected result, using the exact blitz tables. It runs in numpy, so it can ship to the browser.
+- **D. Search + network (AlphaZero-style):** tree search with chance nodes (the exact blitz tables) and max^n backups, guided by a network that estimates every player's chance of winning. Strongest but heaviest; suits the HPC cluster.
+- **Human anchor:** once the demo has collected human games, pull the AI towards human-like play so its truces and signals make sense to people (the approach Meta used for no-press Diplomacy).
+- Not planned: plain PPO self-play (option C). It's too sample-hungry and unstable for this project.
 
-### Stage 3: humans and more players
+### Stage 3: humans
 
-- Play-testing with volunteers who know they're playing an AI.
-- Support for 3–6 players later. Expect alliances and ganging up on the leader to make this much harder.
+- Play-testing with volunteers who know they're playing an AI. One human against five bots is the main demo table.
 
 ## 7. Evaluation: how we know it's better
 
-- Always report the **win rate, its 95% confidence interval, and the number of games**. In 6-player FFA, chance is 1 in 6 (16.7%); in 1v1 it's 50%. Rotate seats so every bot plays from every seat.
-- 6-player games needed to show a bot really beats 16.7% (two-sided 5% significance, 80% power): a true win rate of 20% needs ~1,025 games, 25% needs ~173, 30% needs ~71 and 35% needs ~39.
-- Make matches fair: use the same seeds for both sides and swap who goes first.
-- Rough number of 1v1 games needed to show a bot really beats 50% (two-sided 5% significance, 80% power):
+- Always report the **win rate, its 95% confidence interval and the number of games**, plus the **average finishing position**. In 6-player FFA, chance is 1 in 6 (16.7%).
+- Make tables fair: rotate seats so every bot plays from every seat, and reuse the same seeds when comparing bots.
+- Report results against fixed tables (one bot against five baseline or personality bots) as well as mixed tables.
+- Rough number of 6-player games needed to show a bot really beats 16.7% (two-sided 5% significance, 80% power):
 
 | True win rate | Games needed |
 |---|---|
-| 55% | ~780 |
-| 60% | ~190 |
-| 65% | ~85 |
-| 70% | ~50 |
+| 20% | ~1,025 |
+| 25% | ~173 |
+| 30% | ~71 |
+| 35% | ~39 |
+
+- Track how often games hit `max_turns` (a draw), because it can reveal bugs or bots that never attack.
+- 1v1 is only for quick tests: chance is 50%, and about 190 games show a 60% win rate.
 
 ## 8. Milestones
 
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
-> Sections 6–8 were written for 1v1. They'll be rewritten for 6-player FFA once I've chosen the machine-learning approach (section 11).
-
-- [ ] **M2 Rules:** the full rules for 2–6 players with tests (reinforcements, dice odds, blitz, cards, fortify, winning). 10,000 random-vs-random games finish with no errors, and games/sec is recorded.
-- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full game against `RandomBot`.
-- [ ] **M4 Baselines and evaluation:** `GreedyBot`, plus a tournament script that reports win rates with confidence intervals.
-- [ ] **M5 Evolution:** `HeuristicBot` with evolutionary training, a progress chart, and saved champion weights.
-- [ ] **M6 Public demo:** GitHub Pages with original map art and the evolved bot.
-- [ ] **M7 Neural:** PPO or neuroevolution that beats the evolved bot by a statistically significant margin.
+- [ ] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_turns`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README.
+- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s.
+- [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
+- [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
+- [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots.
+- [ ] **M7 Next AI stage** (B or D, still to choose) beats the evolved bot by a statistically significant margin.
 - [ ] **M8 Humans and write-up:** play-testing with volunteers and a README or blog post with results and charts.
 
 ## 9. How Claude should work with me
 
 - Work on **one milestone at a time**, in small steps I can test. Before writing code, give the plan in 3–5 bullet points.
+- **Where the work happens:** code is written in **Claude Code inside VS Code** on my Mac, which edits the files, runs the tests and makes the commits there. The claude.ai project is for planning, research and decisions.
 - In the **chat project** (not Claude Code), give me **copy-paste prompts for Claude Code** and exact terminal commands, and explain in plain English what they do.
 - In **Claude Code**, run `pytest` after each change, and fix failures before saying something works.
 - **Run every Python command in the `risk` environment.** Claude Code's shell doesn't use the interpreter picked in VS Code, so run tests as `conda run -n risk python -m pytest` (if `conda` isn't found, use `/opt/anaconda3/bin/conda`, or call `/opt/anaconda3/envs/risk/bin/python` directly). Install packages only into `risk`, with `-c conda-forge --override-channels`, and only after asking.
@@ -337,6 +375,9 @@ These are the yardstick for everything that follows.
   - Setup is random: territories dealt at random (21 each) and starting armies spread at random.
   - Things for me to check now live in one list, section 11.
   - **The target is now 6-player FFA, not 1v1**, because that's how people actually play. The engine supports 2–6 players from the start. The AI has to handle multiplayer social play: truces with neighbours, not being too greedy, memory of how each opponent behaved, and ganging up on the leader. This replaces "We start with 1v1" above.
+  - **AI approach: option A** for now, social rule-based bots tuned by evolution (section 6). B (value network + lookahead) and D (search + network) are possible later stages; plain PPO is not planned.
+  - **Balanced Blitz is SMG's method, used with SMG's permission** (given through a developer there). Our own Python version, credited to SMG; no SMG files in the repo (section 4.7).
+  - **Workflow:** code is written in Claude Code inside VS Code; the claude.ai project plans, researches, records decisions and writes the Claude Code prompts.
   - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
 
 ## 11. Things for me to check
@@ -345,10 +386,11 @@ The one running list. Claude adds items here and ticks them off once I've answer
 
 ### Decisions waiting on me
 
-- [ ] **Which machine-learning approach** for the 6-player FFA AI (options proposed in chat on 2026-12-07). The answer rewrites sections 6–8.
+- [x] **Which machine-learning approach:** option A, social rule-based bots + evolution, for now (section 6).
 - [ ] **How the AI and human players communicate:** moves only (no talking, like "no-press" Diplomacy), simple signals on the web page (offer or accept a truce, warn someone), or real chat through a language model (needs a server, so it would break the no-server rule).
-- [ ] **Balanced Blitz and SMG's licence:** (a) we write our own Python version of the method and credit SMG, (b) I email SMG first to ask permission, or (c) public site uses true random only, and Balanced Blitz stays in private/local training.
-- [ ] **Connect GitHub to Claude** (claude.ai → Settings → Connectors → GitHub), so Claude can commit and push from chat and I only click Sync in VS Code.
+- [x] **Balanced Blitz and SMG's licence:** SMG has given permission (section 4.7).
+- [ ] **Keep SMG's permission in writing:** a short email or message from SMG saying the repo may use the Balanced Blitz method, saved somewhere safe, since the repo is public.
+- [x] **How we work:** in Claude Code inside VS Code (section 9). Connecting GitHub to Claude in claude.ai settings is optional.
 
 ### Things to check in the app
 
