@@ -42,8 +42,13 @@ PROGRESSIVE_STEP = 5
 #: Extra armies on a traded card's territory, if the player owns it.
 TERRITORY_BONUS = 2
 
-#: Holding this many cards at the start of a turn means you must trade.
+#: Holding this many cards at the start of a turn means you must trade, and
+#: a forced trade goes on until you hold fewer than this.
 MUST_TRADE_AT = 5
+
+#: Holding more than this many cards after taking a knocked-out player's
+#: cards forces trades straight after the move-in (section 4.3).
+KNOCKOUT_HAND_LIMIT = 5
 
 
 def is_wild(card: int) -> bool:

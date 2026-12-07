@@ -28,7 +28,7 @@ from engine.rules import RuleSet
 PHASES = ("trade", "reinforce", "attack", "move_in", "fortify", "game_over")
 
 #: Bump this when the JSON layout changes, so old saved games are caught.
-JSON_VERSION = 2
+JSON_VERSION = 3
 
 
 @dataclass(slots=True, eq=False)
@@ -51,6 +51,9 @@ class GameState:
       card values).
     - ``captured_this_turn``: has the current player captured a territory
       this turn? If so they draw a card at the end of it.
+    - ``pending_move_in``: in the move_in phase, ``(source, target, fewest
+      armies to move)``; otherwise None. The captured territory holds 0
+      armies until the move-in.
     - ``eliminated``: players who have been knocked out, first out first.
     """
 
@@ -66,6 +69,7 @@ class GameState:
     draw_pile: tuple[int, ...]
     sets_traded: int
     captured_this_turn: bool
+    pending_move_in: tuple[int, int, int] | None
     eliminated: tuple[int, ...]
 
     @property
@@ -95,6 +99,7 @@ class GameState:
             draw_pile=self.draw_pile,
             sets_traded=self.sets_traded,
             captured_this_turn=self.captured_this_turn,
+            pending_move_in=self.pending_move_in,
             eliminated=self.eliminated,
         )
 
@@ -129,6 +134,7 @@ class GameState:
             "draw_pile": [int(c) for c in self.draw_pile],
             "sets_traded": int(self.sets_traded),
             "captured_this_turn": bool(self.captured_this_turn),
+            "pending_move_in": None if self.pending_move_in is None else [int(x) for x in self.pending_move_in],
             "eliminated": [int(p) for p in self.eliminated],
         }
         return json.dumps(data, separators=(",", ":"))
@@ -161,5 +167,6 @@ class GameState:
             draw_pile=tuple(data["draw_pile"]),
             sets_traded=data["sets_traded"],
             captured_this_turn=data["captured_this_turn"],
+            pending_move_in=None if data["pending_move_in"] is None else tuple(data["pending_move_in"]),
             eliminated=tuple(data["eliminated"]),
         )

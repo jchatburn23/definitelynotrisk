@@ -390,10 +390,12 @@ def test_phases_not_built_yet_say_so():
     t = int(np.flatnonzero(state.owners == state.current_player)[0])
     state = step(state, Place(t, state.armies_to_place), RNG)
     assert state.phase == "attack"
+    state = step(state, EndAttack(), RNG)
+    assert state.phase == "fortify"
     with pytest.raises(NotImplementedError):
         legal_actions(state)
     with pytest.raises(NotImplementedError):
-        step(state, EndAttack(), RNG)
+        step(state, SkipFortify(), RNG)
 
 
 # --- legal_actions ----------------------------------------------------------

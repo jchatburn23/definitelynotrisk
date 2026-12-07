@@ -130,12 +130,12 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
   - `fixed` (**default**, the mode we copy from the app): 3 infantry = 4, 3 cavalry = 6, 3 artillery = 8, one of each = 10. Confirmed by SMG's help pages.
   - `none`
 - **Territory bonus:** if a traded card shows a territory you own, you get +2 armies on that territory. This happens at most once per trade.
-- **Elimination** (multiplayer only): you take the eliminated player's cards. If you then hold 6 or more, you must trade straight away until you hold 4 or fewer. In 1v1, eliminating the other player ends the game.
+- **Elimination** (multiplayer only): you take the eliminated player's cards. If you then hold 6 or more, you must trade straight away until you hold 4 or fewer. This happens after the move-in: you then place the new armies and carry on attacking (SMG: "if over 5 this will force a trade in and put you back into the draft phase"). In 1v1, eliminating the other player ends the game.
 
 ### 4.4 Setup and end of game
 
 - **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (7 each with 6 players, 21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
-- **Win:** the other player has no territories left.
+- **Win:** one player owns all 42 territories, so every other player has been knocked out (the app's World Domination). The finishing order is the winner first, then the others in reverse order of being knocked out, so the last player knocked out comes second.
 - **Round limit:** stop after `max_rounds` rounds (default 200) and record a draw. A round is one turn for every player still in the game. Track how often this happens, because it can reveal bugs or bots that never attack.
 
 ### 4.5 Exact dice odds for one roll (use these in tests)
@@ -390,6 +390,11 @@ These are the yardstick for everything that follows.
   - **The draw limit counts rounds, not turns:** `max_turns` (500) is replaced by `max_rounds` (default 200). A round is one turn for every player still in the game. `GameState.turn` still counts every player's turn.
   - **Trading comes before placing.** A turn starts in the trade phase if the player holds a valid set, otherwise in the reinforce phase. Holding 5 or more cards means trading until fewer than 5 are left. Trading can't happen in the middle of placing, which loses nothing, because a trade's value doesn't depend on where armies were placed.
   - **The +2 territory bonus** goes on the first card, in the order the player gives the cards, whose territory they own. It's placed straight away, not added to the armies to place. `legal_actions` lists each set once, in the order the cards are held, but `step()` accepts any order.
+  - **Attacks** are `Attack(source, target, blitz=True, commit=None, dice=None)`. For a blitz, `commit=None` means all but the army that stays behind. For a single roll (`blitz=False`), `dice=None` means the most allowed. `legal_actions` lists a full blitz and a single roll with the most dice for each pair, and `step()` accepts any valid `commit` or `dice`.
+  - **A captured territory holds 0 armies until the move-in.** `GameState.pending_move_in` holds (source, target, fewest armies to move). `legal_actions` offers the fewest, half the source's armies and all but one.
+  - **Taking the last territory ends the game at once.** The fewest armies move in automatically, so the final board has no empty territory and nobody has to make a pointless move-in.
+  - **Forced trades after a knockout** reuse the start-of-turn flow: trade, then reinforce, then back to attack. As at the start of a turn, once the player holds fewer than 5 cards, trading any remaining set is optional.
+  - `finishing_order` is only defined for won games until draws at `max_rounds` exist (M2 step 5). `defender_always_max = False` (the defender choosing its dice) isn't built.
 
 ## 11. Things for me to check
 

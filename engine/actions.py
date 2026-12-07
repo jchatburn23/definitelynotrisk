@@ -8,10 +8,11 @@ Phase              Actions
 =================  ==========================================================
 trade              ``TradeCards(cards)``, or ``SkipTrade()`` unless forced
 reinforce          ``Place(territory, armies)``
-attack             ``Attack(source, target)`` or ``EndAttack()`` (next step)
-move_in            ``MoveIn(armies)`` (next step)
+attack             ``Attack(source, target, ...)`` or ``EndAttack()``
+move_in            ``MoveIn(armies)``
 fortify            ``Fortify(source, target, armies)`` or ``SkipFortify()``
-                   (next step)
+                   (M2 step 5)
+game_over          nothing
 =================  ==========================================================
 
 Territories are indices from map_classic.py and cards are card ids from
@@ -29,6 +30,7 @@ from typing import NamedTuple
 import numpy as np
 
 from engine.cards import MUST_TRADE_AT, valid_sets
+from engine.map_classic import NEIGHBOURS
 from engine.state import GameState
 
 
@@ -54,18 +56,34 @@ class Place(NamedTuple):
 
 
 class Attack(NamedTuple):
-    """Attack ``target`` from ``source``. Not built yet (M2 step 4)."""
+    """Attack ``target`` from ``source``, with a blitz or one single roll.
+
+    - Blitz (``blitz=True``, the default): fight with ``commit`` attacking
+      troops until the territory falls or they're all lost, settled with one
+      random draw using the game's dice mode. ``commit=None`` means all but
+      the army that stays behind.
+    - Single roll (``blitz=False``): roll ``dice`` dice once, always true
+      random. ``dice=None`` means as many as allowed, ``min(3, armies - 1)``.
+      The defender rolls ``min(2, armies)``.
+    """
 
     source: int
     target: int
+    blitz: bool = True
+    commit: int | None = None
+    dice: int | None = None
 
 
 class EndAttack(NamedTuple):
-    """Stop attacking this turn. Not built yet (M2 step 4)."""
+    """Stop attacking and go on to fortify."""
 
 
 class MoveIn(NamedTuple):
-    """Move ``armies`` into a captured territory. Not built yet (M2 step 4)."""
+    """Move ``armies`` from the attacking territory into the one just captured.
+
+    At least the number of dice in the last roll (``min(3, attackers left)``
+    after a blitz), and at most all but one of the source's armies.
+    """
 
     armies: int
 
@@ -108,10 +126,13 @@ def legal_actions(state: GameState) -> list:
     """The actions the current player may take now.
 
     The list is kept short for speed: each card set appears once, with its
-    cards in the order held, and for placing only ``Place(t, 1)`` and
-    ``Place(t, all that are left)`` are listed for each territory. ``step()``
-    also accepts the same cards in another order, and any number of armies
-    from 1 to all that are left.
+    cards in the order held; for placing only ``Place(t, 1)`` and
+    ``Place(t, all that are left)`` are listed for each territory; each
+    attack is listed as a full blitz and as one single roll with the most
+    dice; and a move-in offers the fewest, about half and all but one.
+    ``step()`` also accepts the same cards in another order, any number of
+    armies from 1 to all that are left, any valid ``commit`` or ``dice``,
+    and any move-in amount in range.
     """
     player = state.current_player
     if state.phase == "trade":
@@ -128,4 +149,28 @@ def legal_actions(state: GameState) -> list:
             if left > 1:
                 actions.append(Place(t, left))
         return actions
+    if state.phase == "attack":
+        actions = []
+        owners, armies = state.owners, state.armies
+        for source in np.flatnonzero((owners == player) & (armies >= 2)).tolist():
+            spare = int(armies[source]) - 1
+            for target in NEIGHBOURS[source]:
+                if owners[target] != player:
+                    actions.append(Attack(source, target, blitz=True, commit=spare))
+                    actions.append(Attack(source, target, blitz=False, dice=min(3, spare)))
+        actions.append(EndAttack())
+        return actions
+    if state.phase == "move_in":
+        return [MoveIn(k) for k in move_in_choices(state)]
+    if state.phase == "game_over":
+        return []
     raise NotImplementedError(f"the {state.phase!r} phase isn't built yet")
+
+
+def move_in_choices(state: GameState) -> list[int]:
+    """The move-in amounts legal_actions offers: the fewest, about half the
+    source's armies, and all but one, without repeats."""
+    source, _, fewest = state.pending_move_in
+    most = int(state.armies[source]) - 1
+    half = min(max(int(state.armies[source]) // 2, fewest), most)
+    return sorted({fewest, half, most})

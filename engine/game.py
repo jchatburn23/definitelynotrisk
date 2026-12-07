@@ -4,14 +4,16 @@ Written so far:
 
 - ``new_game(rules, rng) -> GameState``: random setup (section 4.4).
 - ``reinforcements(state, player)``: armies for the start of a turn (section 4.2).
-- ``step(state, action, rng) -> GameState``: the trade and reinforce
-  phases so far. It never changes the old state.
+- ``step(state, action, rng) -> GameState``: trading, placing, attacking,
+  moving in, knocking players out and winning. It never changes the old
+  state.
+- ``is_terminal(state)``, ``winner(state)`` and ``finishing_order(state)``.
 - ``legal_actions(state)`` is in actions.py.
 
 Still to come in M2:
 
-- ``step()`` for attacking, moving in, fortifying and the end of a turn
-- ``is_terminal(state)`` and ``winner(state)``
+- ``step()`` for fortifying and the end of a turn, and the draw at
+  ``max_rounds``
 - ``observation(state, player) -> numpy array``, for the learning code
 
 ``GameState.to_json()`` and ``GameState.from_json()`` in state.py handle the
@@ -27,8 +29,18 @@ import operator
 
 import numpy as np
 
-from engine.actions import IllegalActionError, Place, SkipTrade, TradeCards
+from engine import battle
+from engine.actions import (
+    Attack,
+    EndAttack,
+    IllegalActionError,
+    MoveIn,
+    Place,
+    SkipTrade,
+    TradeCards,
+)
 from engine.cards import (
+    KNOCKOUT_HAND_LIMIT,
     MUST_TRADE_AT,
     TERRITORY_BONUS,
     card_name,
@@ -38,7 +50,13 @@ from engine.cards import (
     new_deck,
     set_value,
 )
-from engine.map_classic import CONTINENT_BONUS, CONTINENT_MASK, NUM_TERRITORIES, TERRITORY_NAMES
+from engine.map_classic import (
+    ADJACENCY,
+    CONTINENT_BONUS,
+    CONTINENT_MASK,
+    NUM_TERRITORIES,
+    TERRITORY_NAMES,
+)
 from engine.rules import RuleSet
 from engine.state import GameState
 
@@ -88,6 +106,7 @@ def new_game(rules: RuleSet, rng: np.random.Generator) -> GameState:
         draw_pile=new_deck(rules, rng),
         sets_traded=0,
         captured_this_turn=False,
+        pending_move_in=None,
         eliminated=(),
     )
     _begin_turn(state)
@@ -126,6 +145,8 @@ def _begin_turn(state: GameState) -> None:
 _ALLOWED = {
     "trade": "TradeCards or SkipTrade",
     "reinforce": "Place",
+    "attack": "Attack or EndAttack",
+    "move_in": "MoveIn",
 }
 
 
@@ -145,6 +166,16 @@ def step(state: GameState, action, rng: np.random.Generator) -> GameState:
     elif phase == "reinforce":
         if isinstance(action, Place):
             return _place(state, action)
+    elif phase == "attack":
+        if isinstance(action, Attack):
+            return _attack(state, action, rng)
+        if isinstance(action, EndAttack):
+            return _end_attack(state)
+    elif phase == "move_in":
+        if isinstance(action, MoveIn):
+            return _move_in(state, action)
+    elif phase == "game_over":
+        raise IllegalActionError("the game is over")
     else:
         raise NotImplementedError(f"the {phase!r} phase isn't built yet")
     raise IllegalActionError(
@@ -159,6 +190,13 @@ def _whole_number(value, what: str) -> int:
         return operator.index(value)
     except TypeError:
         raise IllegalActionError(f"{what} must be a whole number, not {value!r}") from None
+
+
+def _territory(value, what: str) -> int:
+    t = _whole_number(value, what)
+    if not 0 <= t < NUM_TERRITORIES:
+        raise IllegalActionError(f"there's no territory {t} (territories are 0 to {NUM_TERRITORIES - 1})")
+    return t
 
 
 def _trade(state: GameState, action: TradeCards) -> GameState:
@@ -213,10 +251,8 @@ def _skip_trade(state: GameState) -> GameState:
 
 def _place(state: GameState, action: Place) -> GameState:
     player = state.current_player
-    territory = _whole_number(action.territory, "the territory")
+    territory = _territory(action.territory, "the territory")
     armies = _whole_number(action.armies, "the number of armies")
-    if not 0 <= territory < NUM_TERRITORIES:
-        raise IllegalActionError(f"there's no territory {territory} (territories are 0 to {NUM_TERRITORIES - 1})")
     owner = int(state.owners[territory])
     if owner != player:
         raise IllegalActionError(
@@ -232,3 +268,132 @@ def _place(state: GameState, action: Place) -> GameState:
     if new.armies_to_place == 0:
         new.phase = "attack"
     return new
+
+
+def _attack(state: GameState, action: Attack, rng: np.random.Generator) -> GameState:
+    player = state.current_player
+    source = _territory(action.source, "the source")
+    target = _territory(action.target, "the target")
+    source_name, target_name = TERRITORY_NAMES[source], TERRITORY_NAMES[target]
+    if state.owners[source] != player:
+        raise IllegalActionError(
+            f"player {player} can't attack from {source_name}: it belongs to player {int(state.owners[source])}"
+        )
+    spare = int(state.armies[source]) - 1
+    if spare < 1:
+        raise IllegalActionError(f"can't attack from {source_name}: it has only 1 army (it needs at least 2)")
+    if state.owners[target] == player:
+        raise IllegalActionError(f"can't attack {target_name}: player {player} owns it already")
+    if not ADJACENCY[source, target]:
+        raise IllegalActionError(f"{source_name} and {target_name} don't share a border")
+    if not isinstance(action.blitz, bool):
+        raise IllegalActionError(f"blitz must be True or False, not {action.blitz!r}")
+    defenders = int(state.armies[target])
+
+    if action.blitz:
+        if action.dice is not None:
+            raise IllegalActionError("dice is only for single rolls (blitz=False); a blitz uses commit")
+        commit = spare if action.commit is None else _whole_number(action.commit, "commit")
+        if not 1 <= commit <= spare:
+            raise IllegalActionError(f"can commit 1 to {spare} troops from {source_name}, not {commit}")
+        attacker_losses, defender_losses = battle.blitz(commit, defenders, rng, state.rules.dice_mode)
+        # The roll that captures never costs the attacker a troop, so the
+        # last roll used min(3, attackers left) dice (battle.blitz docstring).
+        fewest_to_move = min(3, commit - attacker_losses)
+    else:
+        if action.commit is not None:
+            raise IllegalActionError("commit is only for a blitz; a single roll uses dice")
+        most_dice = min(3, spare)
+        dice = most_dice if action.dice is None else _whole_number(action.dice, "dice")
+        if not 1 <= dice <= most_dice:
+            raise IllegalActionError(f"can roll 1 to {most_dice} dice from {source_name}, not {dice}")
+        if not state.rules.defender_always_max:
+            raise NotImplementedError("defenders choosing their dice isn't built yet")
+        roll = battle.roll_dice(dice, min(2, defenders), rng)
+        attacker_losses, defender_losses = roll.attacker_losses, roll.defender_losses
+        fewest_to_move = dice
+
+    new = state.copy()
+    new.armies[source] -= attacker_losses
+    new.armies[target] -= defender_losses
+    if new.armies[target] == 0:
+        _capture(new, source, target, fewest_to_move)
+    return new
+
+
+def _capture(state: GameState, source: int, target: int, fewest_to_move: int) -> None:
+    """The current player takes ``target``. Changes ``state``: pass a fresh copy."""
+    player = state.current_player
+    loser = int(state.owners[target])
+    state.owners[target] = player
+    state.captured_this_turn = True
+    if not (state.owners == loser).any():
+        # Knocked out: the attacker takes the loser's cards.
+        state.eliminated += (loser,)
+        hands = list(state.hands)
+        hands[player] = hands[player] + hands[loser]
+        hands[loser] = ()
+        state.hands = tuple(hands)
+    if (state.owners == player).all():
+        # That was the last territory. Move in the fewest armies so the
+        # board stays whole, and the game ends with no more decisions.
+        state.armies[source] -= fewest_to_move
+        state.armies[target] += fewest_to_move
+        state.phase = "game_over"
+        return
+    state.pending_move_in = (source, target, fewest_to_move)
+    state.phase = "move_in"
+
+
+def _move_in(state: GameState, action: MoveIn) -> GameState:
+    source, target, fewest = state.pending_move_in
+    armies = _whole_number(action.armies, "the number of armies")
+    most = int(state.armies[source]) - 1
+    if not fewest <= armies <= most:
+        raise IllegalActionError(
+            f"must move {fewest} to {most} armies from {TERRITORY_NAMES[source]} "
+            f"into {TERRITORY_NAMES[target]}, not {armies}"
+        )
+    new = state.copy()
+    new.armies[source] -= armies
+    new.armies[target] += armies
+    new.pending_move_in = None
+    if len(new.hands[new.current_player]) > KNOCKOUT_HAND_LIMIT:
+        # Too many cards after a knockout: trade until holding fewer than 5,
+        # place those armies, then carry on attacking (section 4.3).
+        new.phase = "trade"
+    else:
+        new.phase = "attack"
+    return new
+
+
+def _end_attack(state: GameState) -> GameState:
+    new = state.copy()
+    new.phase = "fortify"
+    return new
+
+
+# --- The end of the game ------------------------------------------------------
+
+
+def is_terminal(state: GameState) -> bool:
+    """True once the game is over."""
+    return state.phase == "game_over"
+
+
+def winner(state: GameState) -> int | None:
+    """The player who owns every territory, or None if nobody does yet."""
+    first = int(state.owners[0])
+    return first if (state.owners == first).all() else None
+
+
+def finishing_order(state: GameState) -> list[int]:
+    """Players from first to last: the winner, then the others in reverse
+    order of being knocked out (the last one out came second).
+
+    Only for won games so far; draws at ``max_rounds`` come in M2 step 5.
+    """
+    champion = winner(state)
+    if not is_terminal(state) or champion is None:
+        raise ValueError("the game hasn't been won")
+    return [champion, *reversed(state.eliminated)]
