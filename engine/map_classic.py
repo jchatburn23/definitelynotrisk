@@ -87,7 +87,7 @@ _TERRITORIES: tuple[tuple[str, str, str], ...] = (
     ("siam", "Siam", "asia"),
     # Australia
     ("indonesia", "Indonesia", "australia"),
-    ("new_guinea", "New Guinea", "australia"),
+    ("new_guinea", "Papua New Guinea", "australia"),  # the app's name (section 4.6)
     ("western_australia", "Western Australia", "australia"),
     ("eastern_australia", "Eastern Australia", "australia"),
 )

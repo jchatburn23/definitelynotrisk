@@ -31,10 +31,18 @@ def test_there_are_42_territories_with_unique_ids_and_names():
     assert len(set(m.TERRITORY_NAMES)) == 42
 
 
+# Display names that differ from the section 4.1 names the ids come from,
+# because the app uses a different name (CLAUDE.md section 4.6).
+RENAMED = {"new_guinea": "Papua New Guinea"}
+
+
 def test_ids_are_snake_case_versions_of_the_names():
     for tid, name in zip(m.TERRITORY_IDS, m.TERRITORY_NAMES):
         assert re.fullmatch(r"[a-z]+(_[a-z]+)*", tid), tid
-        assert tid == name.lower().replace(" ", "_")
+        if tid in RENAMED:
+            assert name == RENAMED[tid]
+        else:
+            assert tid == name.lower().replace(" ", "_")
 
 
 def test_index_lookups_match_the_order():

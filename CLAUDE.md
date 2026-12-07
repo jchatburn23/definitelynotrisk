@@ -116,7 +116,7 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
    - Sort both sets of dice from highest to lowest and compare them in pairs. **Ties go to the defender.** Each side loses one army for each pair it loses.
    - **Capturing a territory:** you must move in at least as many armies as you rolled dice in the last roll, and at most `armies - 1`.
    - The engine supports both **single rolls** (for humans) and **blitz**: keep attacking until you capture the territory or fall to a stop limit. For blitz, use an exact, cached probability table of the final result, so a whole battle costs one random draw. That's much faster for training.
-4. **Fortify** (optional, once per turn). Move armies from one of your territories to another, leaving at least 1 behind. `fortify_mode` is either `adjacent` (classic rules) or `connected` (through a chain of your own territories). Confirm which one the app uses (section 4.6).
+4. **Fortify** (optional, once per turn). Move armies from one of your territories to another, leaving at least 1 behind. `fortify_mode` is either `adjacent` (classic rules) or `connected` (through a chain of your own territories). The default is `connected`, which is what the app uses (section 4.6).
 5. **Draw a card** if you captured at least one territory this turn. Maximum one card per turn.
 
 ### 4.3 Cards
@@ -125,14 +125,14 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
 - **A valid set:** three of the same symbol, one of each symbol, or any two cards plus a wild.
 - **Value of a set** (`card_mode`):
   - `progressive` (classic): 4, 6, 8, 10, 12, 15, then +5 for each set after that. One counter is shared by all players.
-  - `fixed`: 3 infantry = 4, 3 cavalry = 6, 3 artillery = 8, one of each = 10. These values are unconfirmed, so check them in the app.
+  - `fixed` (**default**, the mode we copy from the app): 3 infantry = 4, 3 cavalry = 6, 3 artillery = 8, one of each = 10. Confirmed by SMG's help pages.
   - `none`
 - **Territory bonus:** if a traded card shows a territory you own, you get +2 armies on that territory. This happens at most once per trade.
 - **Elimination** (multiplayer only): you take the eliminated player's cards. If you then hold 6 or more, you must trade straight away until you hold 4 or fewer. In 1v1, eliminating the other player ends the game.
 
 ### 4.4 Setup and end of game
 
-- **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`, off by default until confirmed).
+- **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
 - **Win:** the other player has no territories left.
 - **Turn limit:** stop at `max_turns` (default 500) and record a draw. Track how often this happens, because it can reveal bugs or bots that never attack.
 
@@ -149,17 +149,24 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
 
 Test them two ways: check the exact numbers by listing every possible roll, and check that a simulation with a fixed seed lands within about 1% of them.
 
-### 4.6 To confirm against the Risk: Global Domination app (I'll fill these in)
+### 4.6 Confirmed against the Risk: Global Domination app
 
-- [ ] The exact mode I want to copy: Classic map, 1v1, ranked or casual?
-- [ ] Cards: fixed or progressive? And are the fixed values right?
-- [ ] Fortify: adjacent or connected?
-- [ ] Starting armies in 1v1, and whether there's a neutral player.
-- [ ] Territory names as the app shows them (for example "Quebec" or "Eastern Canada").
-- [ ] Blitz: the app offers "True Random" and "Balanced" blitz. The Balanced algorithm isn't public, so **we only build true-random dice** unless we learn more.
-- [ ] Fog of war: assume it's off.
+Answered on 2026-12-07, from my own checks in the app and from SMG's help pages ("WIKI - Card Trading", "WIKI - Draft", "WIKI - Fortify", "WIKI - Attack Blitz Roll" at smgstudio.freshdesk.com). The app isn't open source, so anything not listed here can only be checked by playing it.
 
-When a rule is unclear, check this list and ask me. Don't guess.
+- [x] **Mode:** Classic map, 1v1, World Domination (win by taking every territory), **fixed cards**, and **no** fog of war, blizzards, portals or alliances. Ranked and casual only differ in whether the game changes your rank, so the settings above are what matter.
+- [x] **Cards:** fixed values 4 / 6 / 8 / 10 are confirmed by SMG. You must trade when you hold 5 cards. Traded cards go back into the bottom of the deck, so it never runs out. A set with a wild counts as the best-paying set it can make (our choice; the app doesn't say).
+- [ ] **Territory bonus with fixed cards:** SMG describes the +2 armies for owning a territory on a traded card only in its progressive-cards paragraph. Kept as a setting, `territory_card_bonus`, on by default (classic rules) until checked in the app.
+- [ ] **Wild cards:** SMG says there's one card per territory (42) plus jokers, without saying how many jokers. We use 2 (classic) until checked.
+- [x] **Fortify:** `connected`, along a chain of your own territories, once per turn. Confirmed in the app.
+- [x] **Neutral player:** none in 1v1. Confirmed in the app.
+- [ ] **Starting armies in 1v1:** not published anywhere. Default `starting_armies = 40` each (the classic two-player number), to check later: start a 1v1 game with auto setup and add up your troops.
+- [x] **Setup:** the app has auto setup (random territories and troops) and manual placement. We use auto setup (`setup_mode = "random"`, section 4.4).
+- [ ] **Territory names:** the app uses the section 4.1 names, except that it appears to call New Guinea "Papua New Guinea". The only list built from the app (a JetPunk quiz) says so, and SMG's pages don't list names. The display name is changed; the id stays `new_guinea`.
+- [x] **Draft:** at least 3 armies, `territories // 3`, plus bonuses for continents owned at the start of the turn, plus cards. Matches section 4.2 (SMG "WIKI - Draft").
+- [x] **Blitz:** we only build true-random dice (the "Balanced" algorithm isn't public). The app's slider for how many troops to commit is our blitz stop limit. After a blitz capture with 3 or more attacking troops, at least 3 move in, which matches section 4.2.
+- [x] **Fog of war:** off.
+
+When a rule is still unclear, check this list and ask me. Don't guess.
 
 ## 5. Architecture and folder layout
 
@@ -317,6 +324,9 @@ These are the yardstick for everything that follows.
   - Commits use the GitHub "noreply" email address, so no personal email address appears in the public repo.
   - Test settings live in `pyproject.toml`, so `python -m pytest` works from the project folder.
   - The public repo is called `definitelynotrisk`. The local folder stays `~/Code/risk-ai`.
+  - We copy the app's Classic 1v1 World Domination game: fixed cards, `connected` fortify, no neutral player, and no fog of war, blizzards, portals or alliances (section 4.6).
+  - `starting_armies` defaults to 40 each until checked in the app. `territory_card_bonus` stays on until checked for fixed cards.
+  - New Guinea's display name is "Papua New Guinea", to match the app. Its id stays `new_guinea`.
   - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
 
 ---
