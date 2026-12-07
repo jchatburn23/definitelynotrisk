@@ -2,7 +2,8 @@
 
 - scripts/build_web.py copies every engine and bot file into web/py/, plus
   model files once there are any, and never anything from assets/private/
-  or runs/, even through a link.
+  or runs/, even through a link. The private map images are git-ignored and
+  never end up anywhere in web/.
 - web/bridge.py, which the page runs, plays exactly the game that
   play_game and scripts/seed_result.py play for the same seed.
 """
@@ -19,16 +20,17 @@ import numpy as np
 import pytest
 
 from bots.random_bot import RandomBot, random_bots
-from engine.game import finishing_order, play_game, winner
-from engine.map_classic import NUM_TERRITORIES
+from engine.game import finishing_order, new_game, play_game, winner
+from engine.map_classic import CONTINENT_NAMES, NUM_TERRITORIES, TERRITORY_CONTINENT, TERRITORY_IDS, TERRITORY_NAMES
 from engine.rules import RuleSet
 from scripts.build_web import MANIFEST, BuildError, build
 from scripts.check_browser import parse_console_line
 from scripts.seed_result import seed_result
-from web.bridge import RandomGame, speed_test
+from web.bridge import RandomGame, speed_test, territories
 
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = b"PRIVATE: must never reach web/py"
+PRIVATE = ROOT / "assets" / "private"
 
 
 def files_in(folder: Path) -> set[str]:
@@ -97,6 +99,41 @@ def test_the_copy_runs_on_its_own(real_build):
     assert done.stdout.strip() == f"{winner(state)} {finishing_order(state)} {moves}"
 
 
+def private_files() -> list[Path]:
+    return [p for p in PRIVATE.rglob("*") if p.is_file() and p.name != ".DS_Store"] if PRIVATE.exists() else []
+
+
+def test_the_real_build_holds_nothing_from_assets_private(real_build):
+    out, manifest = real_build
+    assert not any(f.endswith((".png", ".webp", ".jpg", ".jpeg")) for f in manifest["files"])
+    for private in private_files():
+        data = private.read_bytes()
+        for rel in manifest["files"]:
+            assert (out / rel).read_bytes() != data, f"{rel} is a copy of {private.relative_to(ROOT)}"
+
+
+def test_no_copy_of_a_private_file_anywhere_in_web():
+    """The map screenshot is served from assets/private/ by serve_local.py, never copied into web/."""
+    sizes = {}
+    for private in private_files():
+        sizes.setdefault(private.stat().st_size, []).append(private)
+    for path in (ROOT / "web").rglob("*"):
+        if path.is_file() and path.stat().st_size in sizes:
+            for private in sizes[path.stat().st_size]:
+                assert path.read_bytes() != private.read_bytes(), f"{path.relative_to(ROOT)} is a copy of {private.name}"
+
+
+@pytest.mark.parametrize("path", ["assets/private/map.png", "assets/private/map_source.webp", "assets/private/any.png"])
+def test_private_images_are_git_ignored(path):
+    done = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
+    assert done.returncode == 0, f"{path} isn't git-ignored"
+
+
+def test_nothing_private_is_tracked_by_git():
+    done = subprocess.run(["git", "ls-files", "assets/private", "runs", "web/py"], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == ""
+
+
 # ---- A made-up project with private files -----------------------------------
 
 
@@ -117,6 +154,7 @@ def project(tmp_path):
         "models/champion.json": b"{}\n",
         "models/net.npz": b"weights",
         "assets/private/map.png": SECRET,
+        "assets/private/map_source.webp": SECRET,
         "runs/checkpoint.npz": SECRET,
         "runs/log.txt": SECRET,
     }
@@ -224,6 +262,7 @@ def test_a_refused_build_leaves_the_last_build_alone(project):
 @pytest.mark.parametrize("seed", [0, 1, 7])
 def test_bridge_plays_the_same_game_as_play_game(seed):
     game = RandomGame(seed)
+    start = json.loads(game.start_frame())
     rows = []
     while not game.over():
         rows.append(json.loads(game.play_round()))
@@ -237,9 +276,23 @@ def test_bridge_plays_the_same_game_as_play_game(seed):
     assert [r["over"] for r in rows] == [False] * (len(rows) - 1) + [True]
     assert rows[-1]["territories"] == state.territory_counts().tolist()
     assert rows[-1]["armies"] == state.army_counts().tolist()
+    assert rows[-1]["owners"] == state.owners.tolist()
+    assert rows[-1]["territory_armies"] == state.armies.tolist()
+
+    first = new_game(rules, np.random.default_rng(seed))
+    assert start["round"] == 0 and start["over"] is False
+    assert start["owners"] == first.owners.tolist()
+    assert start["territory_armies"] == first.armies.tolist()
+    assert start["players_left"] == rules.num_players
     for before, after in zip(rows, rows[1:]):
         assert after["players_left"] <= before["players_left"]
-    for r in rows:
+    for r in [start] + rows:
+        assert len(r["owners"]) == len(r["territory_armies"]) == NUM_TERRITORIES
+        assert all(a >= 1 for a in r["territory_armies"])
+        assert r["territories"] == [r["owners"].count(seat) for seat in range(rules.num_players)]
+        assert r["armies"] == [
+            sum(a for o, a in zip(r["owners"], r["territory_armies"]) if o == seat) for seat in range(rules.num_players)
+        ]
         assert sum(r["territories"]) == NUM_TERRITORIES
         assert r["players_left"] == sum(t > 0 for t in r["territories"])
         assert all(a >= t for a, t in zip(r["armies"], r["territories"]))
@@ -257,6 +310,15 @@ def test_bridge_result_matches_seed_result_fields():
         "turns": state.turn,
         "moves": moves,
     }
+
+
+def test_territories_come_from_the_engine():
+    """The pages take every territory name from here, in index order."""
+    listed = json.loads(territories())
+    assert [t["id"] for t in listed] == list(TERRITORY_IDS)
+    assert [t["name"] for t in listed] == list(TERRITORY_NAMES)
+    assert [t["continent"] for t in listed] == [CONTINENT_NAMES[c] for c in TERRITORY_CONTINENT]
+    assert listed[TERRITORY_IDS.index("new_guinea")]["name"] == "Papua New Guinea"
 
 
 def test_no_result_before_the_end():

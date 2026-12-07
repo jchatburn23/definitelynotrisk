@@ -1,20 +1,23 @@
 <!DOCTYPE html>
 <!--
-  The game page (milestone M3). Step 1: it loads Pyodide from a CDN, loads the
-  engine and bots from web/py/ (made by scripts/build_web.py), and plays one
-  6-player game of RandomBots, round by round. It never implements game rules
-  itself (CLAUDE.md ground rule 1): app.js only shows what web/bridge.py says.
+  The game page (milestone M3). It loads Pyodide from a CDN and the engine and
+  bots from web/py/ (made by scripts/build_web.py), plays one 6-player game of
+  RandomBots in Python, and replays it round by round on the map, with a
+  marker on each territory placed from map.json. It never implements game
+  rules itself (CLAUDE.md ground rule 1): app.js only shows what web/bridge.py
+  returns.
 
   Run it locally from the project folder:
-      python scripts/build_web.py
-      cd web && python -m http.server 8000
-  then open http://localhost:8000 (add ?seed=7 for another game).
+      python scripts/serve_local.py
+  then open http://127.0.0.1:8000 (add ?seed=7 for another game).
+  ?check=1 also runs the speed test and logs the result for
+  scripts/check_browser.py.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Strategy game: the engine in your browser</title>
+  <title>Strategy game: random bots on the map</title>
   <style>
     :root {
       --ink: #1d232b;
@@ -27,78 +30,114 @@
       color: var(--ink);
       line-height: 1.45;
     }
-    body { margin: 0 auto; max-width: 860px; padding: 24px 20px 48px; }
-    h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    body { margin: 0 auto; max-width: 1240px; padding: 18px 20px 48px; }
+    h1 { font-size: 1.4rem; margin: 0 0 2px; }
     h2 { font-size: 1.05rem; margin: 28px 0 8px; }
     p { margin: 6px 0; }
-    .lede { color: var(--muted); margin-bottom: 18px; }
+    .lede { color: var(--muted); margin: 0 0 12px; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
-    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .controls input { width: 7em; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
-    button { font: inherit; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 6px;
-             background: var(--accent); color: #fff; cursor: pointer; }
-    button.secondary { background: #fff; color: var(--accent); }
+    a { color: var(--accent); }
+    .controls { display: flex; gap: 10px 18px; align-items: center; flex-wrap: wrap; }
+    .group { display: flex; gap: 8px; align-items: center; }
+    .controls input[type="number"] { width: 6em; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    .controls input[type="range"] { width: 130px; }
+    #round-slider { width: 220px; }
+    button { font: inherit; padding: 5px 14px; border: 1px solid var(--accent); border-radius: 6px;
+             background: #fff; color: var(--accent); cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; min-width: 5.5em; }
     button:disabled { opacity: 0.45; cursor: default; }
-    #status { margin: 14px 0; padding: 10px 14px; background: var(--panel); border-radius: 8px; }
+    .readout { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 7.5em; }
+    #status { margin: 12px 0; padding: 8px 14px; background: var(--panel); border-radius: 8px; }
     #status.error { background: #fdecea; color: var(--error); }
-    .panel { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
-    .panel[hidden] { display: none; }
-    .big { font-size: 1.15rem; font-weight: 600; }
+    .notice { padding: 12px 16px; border-radius: 8px; background: #fff4d6; color: #6b4600; margin: 12px 0; }
+    .notice[hidden] { display: none; }
+    .board { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 16px; align-items: start; }
+    @media (max-width: 760px) { .board { grid-template-columns: 1fr; } }
+    #map-column { min-width: 0; }
+    #map { position: relative; container-type: inline-size; border-radius: 6px; overflow: hidden;
+           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+    #map[hidden] { display: none; }
+    #map img { display: block; width: 100%; height: 100%; }
+    .marker { position: absolute; transform: translate(-50%, -50%);
+              font-size: clamp(8px, 1.35cqw, 15px); font-weight: 700; font-variant-numeric: tabular-nums;
+              min-width: 2.1em; height: 2.1em; padding: 0 0.3em; box-sizing: border-box; border-radius: 999px;
+              display: flex; align-items: center; justify-content: center;
+              border: 0.16em solid rgba(255, 255, 255, 0.92); box-shadow: 0 0.1em 0.3em rgba(0, 0, 0, 0.45);
+              transition: background-color 0.2s; cursor: default; }
+    .marker.captured { outline: 0.2em solid #111; outline-offset: 0.05em; }
+    .players { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+    .players h3 { font-size: 0.95rem; margin: 2px 0 6px; }
+    .player { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+    .player:first-of-type { border-top: 0; }
+    .player .name { font-weight: 600; }
+    .player .stats { grid-column: 1 / -1; color: var(--muted); font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+    .player.out { opacity: 0.45; }
     .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px;
               margin-right: 5px; vertical-align: -0.05em; }
+    .panel { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; margin-top: 16px; }
+    .panel[hidden] { display: none; }
+    .big { font-size: 1.15rem; font-weight: 600; }
     ol.order { margin: 6px 0 0; padding-left: 1.6em; }
-    .table-box { max-height: 420px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
-    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-    th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid var(--line); }
-    th { position: sticky; top: 0; background: var(--panel); font-weight: 600; }
-    td.out { color: #b6bdc6; }
-    tr.last td { font-weight: 600; background: #eef4ff; }
     .muted { color: var(--muted); font-size: 0.92em; }
     pre { white-space: pre-wrap; word-break: break-all; background: var(--panel); padding: 10px; border-radius: 6px; }
   </style>
 </head>
 <body>
-  <h1>The engine in your browser</h1>
+  <h1>Random bots on the map</h1>
   <p class="lede">
-    Six random bots play one game of a Risk-style strategy game on the classic
-    42-territory map. Every move comes from the project's Python engine, running
-    in this page through <a href="https://pyodide.org">Pyodide</a>. The same seed
-    gives the same game as Python on a computer.
+    Six random bots play a Risk-style strategy game on the classic 42-territory
+    map. Python plays the whole game first, through
+    <a href="https://pyodide.org">Pyodide</a>, then this page replays it round
+    by round. Each marker shows the owner's colour and the armies there.
   </p>
 
   <div class="controls">
-    <label for="seed">Seed</label>
-    <input id="seed" type="number" min="0" step="1" value="0">
-    <button id="play" disabled>Play</button>
-    <button id="speed" class="secondary" disabled>Run speed test</button>
+    <div class="group">
+      <label for="seed">Seed</label>
+      <input id="seed" type="number" min="0" step="1" value="0">
+      <button id="new-game" disabled>New game</button>
+    </div>
+    <div class="group">
+      <button id="play" class="primary" disabled>Play</button>
+      <input id="round-slider" type="range" min="0" max="0" value="0" disabled aria-label="Round">
+      <span id="round-label" class="readout">Round –</span>
+    </div>
+    <div class="group">
+      <label for="speed">Speed</label>
+      <input id="speed" type="range" min="1" max="20" value="4">
+      <span id="speed-label" class="readout">4 rounds/s</span>
+    </div>
   </div>
 
   <div id="status" role="status">Starting…</div>
+  <div id="notice" class="notice" hidden></div>
+
+  <div class="board">
+    <div id="map-column">
+      <div id="map" hidden>
+        <img id="map-image" alt="The world map">
+        <div id="markers"></div>
+      </div>
+    </div>
+    <aside class="players">
+      <h3>Players</h3>
+      <div id="players"></div>
+    </aside>
+  </div>
 
   <section id="result" class="panel" hidden>
     <p id="headline" class="big"></p>
     <p id="length" class="muted"></p>
     <p>Finishing order:</p>
     <ol id="order" class="order"></ol>
-    <p class="muted">
-      Check it against Python: <code id="check-cmd">python scripts/seed_result.py 0</code>
-    </p>
+    <p class="muted">Check it against Python: <code id="check-cmd">python scripts/seed_result.py 0</code></p>
   </section>
-
-  <h2>Speed</h2>
-  <div id="speed-result" class="panel"><span class="muted">Runs after the first game.</span></div>
-
-  <h2>Rounds</h2>
-  <p class="muted">Territories each player holds at the end of every round. Players are numbered by seat, 0 to 5.</p>
-  <div class="table-box" id="table-box">
-    <table>
-      <thead><tr id="table-head"><th>Round</th><th>Players left</th></tr></thead>
-      <tbody id="rounds"></tbody>
-    </table>
-  </div>
 
   <h2>Details</h2>
   <p id="versions" class="muted">Loading…</p>
+  <p><a href="calibrate.html">Map calibration</a> <span class="muted">(where each marker goes)</span></p>
+  <p><button id="speed-test" disabled>Run speed test</button> <span class="muted">20 games in Python, without drawing</span></p>
+  <div id="speed-result"></div>
   <details>
     <summary class="muted">Result as JSON (the same form as <code>python scripts/seed_result.py --json</code>)</summary>
     <pre id="result-json"></pre>

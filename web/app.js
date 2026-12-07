@@ -1,25 +1,34 @@
-// Page logic for index.html (milestone M3, step 1).
+// Page logic for index.html (milestone M3).
 //
-// Loads Pyodide from the jsDelivr CDN, copies the engine and bots from web/py/
-// (made by scripts/build_web.py) into Pyodide's file system, then plays one
-// 6-player game of RandomBots round by round and shows the result.
+// Python plays one 6-player game of RandomBots through Pyodide (web/bridge.py
+// drives the engine), recording the board at the end of every round. This
+// page then replays those frames on the map: a marker on each territory,
+// placed from map.json, shows the owner's colour and the armies there.
 //
-// No game rules live here (CLAUDE.md ground rule 1). Every move is made by
-// Python: web/bridge.py drives the engine and returns plain JSON to show.
+// No game rules live here (CLAUDE.md ground rule 1), and no map data either:
+// territory names come from the engine and positions from map.json.
 
-const PYODIDE_VERSION = "314.0.8"; // pinned: Python 3.14.2, numpy 2.4.6
-const PYODIDE_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
-const APP_DIR = "/home/pyodide/app"; // where the Python files go inside Pyodide
+import { MAP_IMAGE, fitBox, loadImage, loadPositions, pause, startPython } from "./common.js";
+
 const SPEED_FIRST_SEED = 0; // the same batch as scripts/seed_result.py
 const SPEED_GAMES = 20;
 const NUM_SEATS = 6;
 const COLOURS = ["#d1495b", "#2e86de", "#3aa655", "#e0a526", "#8e5cc8", "#4a4f57"];
+const TEXT_COLOURS = ["#fff", "#fff", "#fff", "#1d232b", "#fff", "#fff"]; // readable on each colour
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const delayMs = wholeNumber(params.get("delay"), 20); // pause between rounds, so you can watch
+const checkMode = params.get("check") === "1"; // for scripts/check_browser.py: speed test, then log the result
+
 let python = null; // { pyodide, bridge, manifest, versions } once loaded
+let territories = []; // [{id, name, continent}] in index order, from the engine
+let markers = []; // one element per territory, or [] when the map isn't shown
+let game = null; // { seed, frames, result, seconds } for the game being replayed
+let frameIndex = 0;
+let playing = false;
+let timer = null;
 let busy = false;
+let lastJson = { result: null, speed: null };
 
 function wholeNumber(text, fallback) {
   const n = Number(text);
@@ -31,7 +40,6 @@ function setStatus(text, isError = false) {
   $("status").classList.toggle("error", isError);
 }
 
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const fmt = (n) => n.toLocaleString("en-GB");
 
 function swatch(seat) {
@@ -47,121 +55,190 @@ function playerLabel(seat) {
   return span;
 }
 
-// ---- Loading Python ------------------------------------------------------
-
-async function fetchOk(url) {
-  const response = await fetch(url, { cache: "no-cache" }); // pick up rebuilds
-  if (!response.ok) throw new Error(`couldn't load ${url} (HTTP ${response.status})`);
-  return response;
+function showNotice(...content) {
+  $("notice").replaceChildren(...content);
+  $("notice").hidden = false;
 }
 
-async function copyIntoPyodide(pyodide, url, path) {
-  const bytes = new Uint8Array(await (await fetchOk(url)).arrayBuffer());
-  pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
-  pyodide.FS.writeFile(path, bytes);
-}
+// ---- The map ----------------------------------------------------------------
 
-async function startPython() {
-  if (location.protocol === "file:") {
-    throw new Error("open this page through a web server, not as a file: see the comment at the top of index.html");
+async function setUpMap() {
+  const { positions, missing } = await loadPositions(territories);
+  if (missing.length > 0) {
+    const link = document.createElement("a");
+    link.href = "calibrate.html";
+    link.textContent = "calibration page";
+    const what =
+      missing.length === territories.length
+        ? "The map isn't calibrated yet: map.json is empty."
+        : `map.json has no position for ${missing.length} territories (${missing
+            .slice(0, 3)
+            .map((t) => t.name)
+            .join(", ")}${missing.length > 3 ? "…" : ""}).`;
+    showNotice(`${what} Open the `, link, " and click each territory to place the markers. The game still plays below.");
+    return;
   }
-  setStatus(`Loading Pyodide ${PYODIDE_VERSION}…`);
-  const { loadPyodide } = await import(`${PYODIDE_URL}pyodide.mjs`);
-  const pyodide = await loadPyodide({ indexURL: PYODIDE_URL });
-
-  setStatus("Loading numpy…");
-  await pyodide.loadPackage("numpy");
-
-  setStatus("Loading the engine…");
-  let manifest;
+  const img = $("map-image");
   try {
-    manifest = await (await fetchOk("py/manifest.json")).json();
+    await loadImage(img, MAP_IMAGE);
   } catch (err) {
-    throw new Error("web/py/manifest.json is missing: run `python scripts/build_web.py` first");
+    showNotice(
+      `${err.message}. Start the page with python scripts/serve_local.py, which serves the private ` +
+        "screenshot assets/private/map.png. The game still plays below."
+    );
+    return;
   }
-  await Promise.all([
-    ...manifest.files.map((file) => copyIntoPyodide(pyodide, `py/${file}`, `${APP_DIR}/${file}`)),
-    copyIntoPyodide(pyodide, "bridge.py", `${APP_DIR}/bridge.py`),
-  ]);
-  pyodide.runPython(`import sys; sys.path.insert(0, "${APP_DIR}")`);
-  const bridge = pyodide.pyimport("bridge");
-  const versions = { pyodide: PYODIDE_VERSION, ...JSON.parse(bridge.versions()) };
-
-  const built = manifest.built ? ` on ${manifest.built.replace("T", " ").replace("+00:00", " UTC")}` : "";
-  $("versions").textContent =
-    `Pyodide ${versions.pyodide}, Python ${versions.python}, numpy ${versions.numpy}. ` +
-    `${manifest.files.length} engine and bot files from commit ${manifest.commit ?? "unknown"}, built${built}.`;
-  return { pyodide, bridge, manifest, versions };
-}
-
-// ---- The rounds table -----------------------------------------------------
-
-function setUpTable() {
-  const head = $("table-head");
-  head.querySelectorAll(".seat").forEach((th) => th.remove());
-  for (let seat = 0; seat < NUM_SEATS; seat++) {
-    const th = document.createElement("th");
-    th.className = "seat";
-    th.append(swatch(seat), `P${seat}`);
-    head.append(th);
-  }
-  $("rounds").replaceChildren();
-}
-
-function addRow(row) {
-  const tr = document.createElement("tr");
-  const cells = [row.round, row.players_left];
-  for (const value of cells) {
-    const td = document.createElement("td");
-    td.textContent = value;
-    tr.append(td);
-  }
-  row.territories.forEach((count, seat) => {
-    const td = document.createElement("td");
-    td.textContent = count > 0 ? count : "–";
-    if (count === 0) td.className = "out";
-    td.title = `Player ${seat}: ${count} territories, ${row.armies[seat]} armies`;
-    tr.append(td);
+  markers = territories.map((t) => {
+    const marker = document.createElement("div");
+    marker.className = "marker";
+    marker.style.left = `${positions[t.id].x * 100}%`;
+    marker.style.top = `${positions[t.id].y * 100}%`;
+    return marker;
   });
-  if (row.over) tr.className = "last";
-  $("rounds").append(tr);
-  const box = $("table-box");
-  box.scrollTop = box.scrollHeight;
+  $("markers").replaceChildren(...markers);
+  $("map").hidden = false;
+  fit();
 }
 
-// ---- Playing --------------------------------------------------------------
+function fit() {
+  const img = $("map-image");
+  if ($("map").hidden || !img.naturalWidth) return;
+  const maxHeight = Math.max(320, window.innerHeight - 150);
+  fitBox($("map"), img.naturalWidth, img.naturalHeight, $("map-column").clientWidth, maxHeight);
+}
+window.addEventListener("resize", fit);
 
-async function playGame(seed) {
-  setUpTable();
-  $("result").hidden = true;
-  setStatus(`Playing game ${seed}…`);
-  const game = python.bridge.RandomGame(seed);
-  try {
-    for (;;) {
-      const row = JSON.parse(game.play_round());
-      addRow(row);
-      if (row.over) break;
-      setStatus(`Playing game ${seed}: round ${row.round} done, ${row.players_left} players left…`);
-      await pause(delayMs);
-    }
-    const result = JSON.parse(game.result());
-    showResult(result, game.seconds);
-    return result;
-  } finally {
-    game.destroy(); // free the Python object
+// ---- Players panel -----------------------------------------------------------
+
+function setUpPlayers() {
+  const rows = [];
+  for (let seat = 0; seat < NUM_SEATS; seat++) {
+    const row = document.createElement("div");
+    row.className = "player";
+    row.id = `player-${seat}`;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.append(playerLabel(seat));
+    const stats = document.createElement("span");
+    stats.className = "stats";
+    row.append(name, stats);
+    rows.push(row);
   }
+  $("players").replaceChildren(...rows);
+}
+
+function showPlayers(frame) {
+  frame.territories.forEach((count, seat) => {
+    const row = $(`player-${seat}`);
+    row.classList.toggle("out", count === 0);
+    row.querySelector(".stats").textContent =
+      count === 0 ? "Knocked out" : `${count} territories, ${fmt(frame.armies[seat])} armies`;
+  });
+}
+
+// ---- Replaying ---------------------------------------------------------------
+
+function showFrame(i) {
+  frameIndex = i;
+  const frame = game.frames[i];
+  const before = i > 0 ? game.frames[i - 1] : null;
+  markers.forEach((marker, t) => {
+    const owner = frame.owners[t];
+    const armies = frame.territory_armies[t];
+    marker.style.background = COLOURS[owner];
+    marker.style.color = TEXT_COLOURS[owner];
+    marker.textContent = armies;
+    marker.title = `${territories[t].name}: Player ${owner}, ${armies} ${armies === 1 ? "army" : "armies"}`;
+    marker.classList.toggle("captured", before !== null && before.owners[t] !== owner);
+  });
+  showPlayers(frame);
+  const last = game.frames.length - 1;
+  $("round-slider").value = i;
+  $("round-label").textContent = i === 0 ? "Start" : `Round ${frame.round} of ${game.frames[last].round}`;
+  $("result").hidden = i !== last;
+}
+
+function speed() {
+  return Number($("speed").value);
+}
+
+function setPlaying(on) {
+  playing = on && game !== null;
+  $("play").textContent = playing ? "Pause" : "Play";
+  clearTimeout(timer);
+  if (playing) timer = setTimeout(tick, 1000 / speed());
+}
+
+function tick() {
+  if (!playing) return;
+  const last = game.frames.length - 1;
+  if (frameIndex < last) showFrame(frameIndex + 1);
+  if (frameIndex >= last) {
+    setPlaying(false);
+    const r = game.result;
+    setStatus(
+      r.winner === null
+        ? `Game ${game.seed} ended in a draw after ${r.rounds} rounds.`
+        : `Game ${game.seed} over: Player ${r.winner} took every territory in round ${r.rounds}.`
+    );
+    return;
+  }
+  timer = setTimeout(tick, 1000 / speed());
+}
+
+$("play").addEventListener("click", () => {
+  if (!game) return;
+  if (!playing && frameIndex === game.frames.length - 1) showFrame(0); // play again from the start
+  setPlaying(!playing);
+  if (playing) setStatus(`Replaying game ${game.seed}…`);
+});
+
+$("round-slider").addEventListener("input", () => {
+  setPlaying(false);
+  showFrame(Number($("round-slider").value));
+});
+
+$("speed").addEventListener("input", () => {
+  $("speed-label").textContent = `${speed()} rounds/s`;
+  if (playing) setPlaying(true); // restart the timer at the new speed
+});
+
+// ---- Playing a game in Python ------------------------------------------------
+
+async function computeGame(seed) {
+  setStatus(`Python is playing game ${seed}…`);
+  const g = python.bridge.RandomGame(seed);
+  try {
+    const frames = [JSON.parse(g.start_frame())];
+    while (!g.over()) {
+      frames.push(JSON.parse(g.play_round()));
+      if (frames.length % 10 === 0) {
+        setStatus(`Python is playing game ${seed}: round ${frames.length - 1}…`);
+        await pause(0); // let the page redraw
+      }
+    }
+    return { seed, frames, result: JSON.parse(g.result()), seconds: g.seconds };
+  } finally {
+    g.destroy(); // free the Python object
+  }
+}
+
+function startReplay() {
+  const last = game.frames.length - 1;
+  $("round-slider").max = last;
+  $("round-slider").disabled = false;
+  showResult(game.result, game.seconds);
+  showFrame(0);
 }
 
 function showResult(result, seconds) {
   const won = result.winner !== null;
-  $("headline").replaceChildren(
-    ...(won ? [playerLabel(result.winner), " wins"] : [`A draw: the round limit was reached`])
-  );
+  $("headline").replaceChildren(...(won ? [playerLabel(result.winner), " wins"] : ["A draw: the round limit was reached"]));
   // No moves per second here: the first game also builds the dice tables, so
-  // the speed test below is the fair measure.
+  // the speed test is the fair measure.
   $("length").textContent =
     `${result.rounds} rounds, ${fmt(result.turns)} turns and ${fmt(result.moves)} moves, ` +
-    `in ${seconds.toFixed(2)} s of Python time.`;
+    `played in ${seconds.toFixed(2)} s of Python time.`;
   $("order").replaceChildren(
     ...result.finishing_order.map((seat) => {
       const li = document.createElement("li");
@@ -170,7 +247,6 @@ function showResult(result, seconds) {
     })
   );
   $("check-cmd").textContent = `python scripts/seed_result.py ${result.seed}`;
-  $("result").hidden = false;
 }
 
 async function speedTest() {
@@ -185,10 +261,10 @@ async function speedTest() {
     seconds += r.seconds;
     results.push(...r.results);
   }
-  const speed = { games: SPEED_GAMES, moves, seconds, moves_per_second: Math.round(moves / seconds), results };
+  const speedResult = { games: SPEED_GAMES, moves, seconds, moves_per_second: Math.round(moves / seconds), results };
   const line = document.createElement("p");
   line.className = "big";
-  line.textContent = `${fmt(speed.moves_per_second)} moves per second`;
+  line.textContent = `${fmt(speedResult.moves_per_second)} moves per second`;
   const detail = document.createElement("p");
   detail.className = "muted";
   const cmd = document.createElement("code");
@@ -199,23 +275,23 @@ async function speedTest() {
     cmd
   );
   $("speed-result").replaceChildren(line, detail);
-  return speed;
+  return speedResult;
 }
 
-function showJson(result, speed) {
-  const previous = $("result-json").textContent ? JSON.parse($("result-json").textContent) : {};
-  const payload = {
-    result: result ?? previous.result ?? null,
-    speed: speed ?? previous.speed ?? null,
-    versions: python.versions,
+function showJson(result, speedResult) {
+  lastJson = {
+    result: result ?? lastJson.result,
+    speed: speedResult ?? lastJson.speed,
   };
-  $("result-json").textContent = JSON.stringify(payload);
+  $("result-json").textContent = JSON.stringify({ ...lastJson, versions: python.versions });
 }
+
+// ---- Buttons ----------------------------------------------------------------
 
 async function run(task) {
   if (busy) return;
   busy = true;
-  $("play").disabled = $("speed").disabled = true;
+  $("new-game").disabled = $("speed-test").disabled = $("play").disabled = true;
   try {
     await task();
     document.body.dataset.state = "done"; // lets an automated check know the page has finished
@@ -225,7 +301,8 @@ async function run(task) {
     document.body.dataset.state = "error";
   } finally {
     busy = false;
-    $("play").disabled = $("speed").disabled = python === null;
+    $("new-game").disabled = $("speed-test").disabled = python === null;
+    $("play").disabled = game === null;
   }
 }
 
@@ -238,29 +315,49 @@ function seedFromBox() {
   return seed;
 }
 
-$("play").addEventListener("click", () =>
+$("new-game").addEventListener("click", () =>
   run(async () => {
-    const result = await playGame(seedFromBox());
-    showJson(result, null);
-    setStatus("Done.");
+    setPlaying(false);
+    game = await computeGame(seedFromBox());
+    showJson(game.result, null);
+    startReplay();
+    setStatus(`Replaying game ${game.seed}…`);
+    setPlaying(true);
   })
 );
 
-$("speed").addEventListener("click", () =>
+$("speed-test").addEventListener("click", () =>
   run(async () => {
+    setPlaying(false);
     showJson(null, await speedTest());
-    setStatus("Done.");
+    setStatus("Speed test done.");
   })
 );
 
-// On opening: load Python, play the game for ?seed= (default 0), then time the batch.
+// ---- Starting up --------------------------------------------------------------
+
 $("seed").value = wholeNumber(params.get("seed"), 0);
 run(async () => {
-  python = await startPython();
-  const result = await playGame(seedFromBox());
-  showJson(result, null);
-  const speed = await speedTest();
-  showJson(result, speed);
-  setStatus("Done. Change the seed and press Play for another game.");
-  console.log(`RESULT_JSON ${$("result-json").textContent}`); // read by scripts/check_browser.py
+  python = await startPython(setStatus);
+  territories = JSON.parse(python.bridge.territories());
+  const m = python.manifest;
+  const built = m.built ? ` on ${m.built.replace("T", " ").replace("+00:00", " UTC")}` : "";
+  $("versions").textContent =
+    `Pyodide ${python.versions.pyodide}, Python ${python.versions.python}, numpy ${python.versions.numpy}. ` +
+    `${m.files.length} engine and bot files from commit ${m.commit ?? "unknown"}, built${built}.`;
+  setUpPlayers();
+  await setUpMap();
+
+  game = await computeGame(seedFromBox());
+  showJson(game.result, null);
+  startReplay();
+  if (checkMode) {
+    showFrame(game.frames.length - 1);
+    showJson(null, await speedTest());
+    setStatus("Done (check mode).");
+    console.log(`RESULT_JSON ${$("result-json").textContent}`); // read by scripts/check_browser.py
+  } else {
+    setStatus(`Replaying game ${game.seed}…`);
+    setPlaying(true);
+  }
 });

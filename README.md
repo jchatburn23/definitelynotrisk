@@ -15,12 +15,13 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`, with 445 tests.
+players (6-player free-for-all by default) in `engine/`, with 565 tests.
 10,000 games between random bots ran with no errors.
 
-M3, playing in the browser, is under way. The engine now runs in a web page
+M3, playing in the browser, is under way. The engine runs in a web page
 through [Pyodide](https://pyodide.org) and plays exactly the same games there
-as in Python (below). Next come the map and a human player. See
+as in Python (below). The page replays a game of random bots on the map, once
+the map has been calibrated. Next comes a human player. See
 [`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
 ## Running it
@@ -34,17 +35,32 @@ python -m pytest                      # runs all the tests
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
 ```
 
-To watch six random bots play in your browser:
+To watch six random bots play in your browser, start the local server:
 
 ```bash
-python scripts/build_web.py           # copies engine/ and bots/ into web/py/
-cd web
-python -m http.server 8000            # a local web server; stop it with Ctrl+C
+python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop it with Ctrl+C
 ```
 
-Then open http://localhost:8000 (or http://localhost:8000/?seed=7 for game 7).
+Then open:
+
+- http://127.0.0.1:8000 for the game (add `?seed=7` for game 7);
+- http://127.0.0.1:8000/calibrate.html to place the markers: click each
+  territory in turn, then save `web/map.json`.
+
 The first load downloads Pyodide and numpy from the jsDelivr CDN, so it needs
-the internet.
+the internet. `scripts/serve_local.py` is for development only and is never
+deployed: it listens on 127.0.0.1, so only your own computer can reach it.
+
+**The map picture.** Locally the pages show a private screenshot,
+`assets/private/map.png`, which Git ignores and the server reads straight
+from there; it is never copied into `web/` or committed. Screenshots saved
+as WebP can be turned into PNG on a Mac with:
+
+```bash
+sips -s format png assets/private/map_source.webp --out assets/private/map.png
+```
+
+The public site will use an original map drawing instead (milestone M6).
 
 To check the page against Python without opening a browser yourself:
 

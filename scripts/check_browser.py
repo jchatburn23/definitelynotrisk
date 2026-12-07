@@ -1,9 +1,10 @@
 """Check the web page plays the same games as Python, in headless Chrome.
 
 1. Rebuilds web/py/ (scripts/build_web.py).
-2. Serves web/ on a free local port and opens the page in Google Chrome
-   with no window. The page plays game SEED, then the 20-game speed batch,
-   and logs its result to the browser console.
+2. Serves web/ on a free local port with scripts/serve_local.py and opens
+   the page in Google Chrome with no window, in check mode (?check=1). The
+   page plays game SEED, then the 20-game speed batch, and logs its result
+   to the browser console.
 3. Plays the same games in Python here (scripts/seed_result.py) and checks
    that every game has the same winner, finishing order and length.
 4. Prints moves per second in the browser and on this machine, and saves
@@ -19,8 +20,6 @@ jsDelivr CDN). Run it from the project folder:
 from __future__ import annotations
 
 import argparse
-import functools
-import http.server
 import json
 import queue
 import subprocess
@@ -40,6 +39,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from bridge import speed_test, versions  # noqa: E402
 from build_web import build  # noqa: E402
 from seed_result import SPEED_FIRST_SEED, SPEED_GAMES, seed_result  # noqa: E402
+from serve_local import make_server  # noqa: E402
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 RESULT_TAG = "RESULT_JSON "
@@ -60,11 +60,6 @@ def parse_console_line(line: str):
             text = text[:end] if end != -1 else text.rstrip()
             return (kind, json.loads(text)) if kind == "result" else (kind, text)
     return None
-
-
-class QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):  # noqa: A002 (the name http.server uses)
-        pass
 
 
 def run_page(url: str, chrome: str, timeout: float) -> dict:
@@ -121,14 +116,15 @@ def main() -> None:
     args = parser.parse_args()
 
     build(ROOT)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(WEB)))
+    server = make_server(port=0, quiet=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_address[1]}/?seed={args.seed}&delay=0"
+    url = f"http://127.0.0.1:{server.server_address[1]}/?seed={args.seed}&check=1"
     print(f"Opening {url} in headless Chrome (Pyodide downloads from the CDN, so this needs the internet)…", flush=True)
     try:
         browser = run_page(url, args.chrome, args.timeout)
     finally:
         server.shutdown()
+        server.server_close()
 
     print("Playing the same games in Python…", flush=True)
     python = {

@@ -3,7 +3,7 @@
 Plays game number SEED the way scripts/random_games.py and the web page do:
 the default RuleSet, the engine's rng ``default_rng(SEED)`` and six
 RandomBots from ``random_bots(SEED, 6)``. The page
-(http://localhost:8000/?seed=SEED) must show the same winner and finishing
+(http://127.0.0.1:8000/?seed=SEED) must show the same winner and finishing
 order.
 
 Then it times the same batch of games the page times (seeds 0 to 19), for

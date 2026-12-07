@@ -233,11 +233,14 @@ risk-ai/
 ├── web/                      ← static site: HTML, CSS, JS and Pyodide
 │   ├── index.html            ← the game
 │   ├── calibrate.html        ← click each territory to record its position
-│   ├── app.js                ← loads Pyodide and shows what bridge.py returns
+│   ├── app.js                ← the game page: replays bridge.py's frames on the map
+│   ├── calibrate.js          ← the calibration page's clicking, undo and saving
+│   ├── common.js             ← shared: loads Pyodide, reads map.json, fits the map
 │   ├── bridge.py             ← the page's own Python: drives engine and bots, returns JSON
-│   ├── map.json              ← territory label positions on the map image
+│   ├── map.json              ← marker positions, as fractions of the map image (0 to 1)
 │   └── py/                   ← made by build_web.py, with manifest.json (Git ignores it)
 ├── scripts/build_web.py      ← copies engine/, bots/, models/ into web/py/
+├── scripts/serve_local.py    ← local-only dev server: web/, the private map, saving map.json
 ├── scripts/random_games.py   ← plays 10,000 random games: bug hunt and games/sec
 ├── scripts/seed_result.py    ← one game's winner and finishing order, to compare with the page
 ├── scripts/check_browser.py  ← plays the page in headless Chrome and compares it with Python
@@ -267,11 +270,11 @@ risk-ai/
 
 - **A static site with no server.** `web/index.html` loads Pyodide from a CDN (jsDelivr, pinned to one version), loads the Python files listed in `web/py/manifest.json` plus `web/bridge.py`, and calls the engine and bots through `bridge.py`, which returns plain JSON.
 - **The map:** a background image with a clickable marker on each territory showing its owner's colour and army count, positioned from `map.json`. Dashed lines show the sea links.
-- **Calibration tool:** `web/calibrate.html` shows the map image and asks me to click each territory in order, then saves `map.json`. This is how the board lines up with a screenshot.
+- **Calibration tool:** `web/calibrate.html` shows the map image and asks me to click each territory in order, then saves `map.json`. This is how the board lines up with a screenshot. `map.json` holds `{"x": …, "y": …}` for each territory id, as fractions of the image's width and height (0 to 1), so it fits any image of the same map at any size.
 - **Map images:**
-  - Locally I use a private screenshot from the app: `assets/private/map.png`, which Git ignores.
+  - Locally I use a private screenshot from the app: `assets/private/map.png`, which Git ignores. `scripts/serve_local.py` serves it at `/private/map.png`, read straight from `assets/private/`, so it is never copied into `web/`.
   - The public site uses an **original** map image with the same `map.json` positions, for example an SVG drawn by Claude Code or a freely licensed world map.
-- **Running it locally:** run `python scripts/build_web.py`, then `python -m http.server 8000` from inside `web/`, then open http://localhost:8000.
+- **Running it locally:** run `python scripts/serve_local.py` (it rebuilds `web/py/` first), then open http://127.0.0.1:8000 for the game or http://127.0.0.1:8000/calibrate.html for calibration. It is a development tool only, never deployed, listening on 127.0.0.1. Plain `python -m http.server` still runs the game, but without the private map image or saving.
 - **Going public:** a GitHub Actions workflow runs `scripts/build_web.py` and publishes `web/` to **GitHub Pages**, which is free for public repos, on every push to `main`.
 - **AI in the browser:**
   - Evolved bots ship as a weights JSON file.
@@ -340,7 +343,7 @@ These are the yardstick for everything that follows.
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
-- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python.
+- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map (waiting for my clicks to fill `map.json`).
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
 - [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots.
@@ -411,6 +414,11 @@ These are the yardstick for everything that follows.
   - **`web/bridge.py` is the page's own Python.** It holds the game, asks the bots for moves and hands JavaScript plain JSON. Every move goes through `engine.game.step`, so `app.js` never decides a rule. `bots.random_bot.random_bots(seed, n)` seeds the bots, so `random_games.py`, `seed_result.py` and the page all play the same game for a seed.
   - **The browser gives the same games as Python.** Checked on 2026-12-07 in headless Chrome for game 0 (player 0 wins; finishing order 0, 5, 2, 3, 4, 1), game 7, and all of games 0–19. The browser runs at about 30,500 moves/s, half the Mac's 62,000 (README).
   - `scripts/check_browser.py` drives headless Google Chrome with no extra packages: the page logs its result to the browser console as `RESULT_JSON …`, and the script reads Chrome's log.
+  - **A local-only development server is allowed:** `scripts/serve_local.py`. It is never deployed, so the public site stays static with no server. It listens on 127.0.0.1 only and serves `web/`. Outside `web/` it serves just `/private/map.png`, read from `assets/private/map.png`. It refuses any path with `..` (plain or %-encoded), backslashes, links out of `web/`, other Host names and other websites' saves. `POST /save-map-json` writes `web/map.json` only after checking it.
+  - **The private map:** the app screenshot came as WebP, so `assets/private/map_source.webp` is the original and `assets/private/map.png` a PNG made with `sips`. Both are git-ignored, and tests check they're never tracked or copied into `web/`.
+  - **`map.json`:** `{"x": …, "y": …}` for every territory id, as fractions of the image's width and height (0 to 1), one territory per line, in territory index order. It's either `{}` (not calibrated) or complete: saving refuses missing or unknown ids, values outside 0 to 1, and two territories within 1% of each other, which is nearly always a double click.
+  - **The pages hold no map data:** both take territory names and order from the engine (`bridge.territories()`) through Pyodide, and positions from `map.json`.
+  - **The game page replays a finished game.** Python plays the whole game first, saving the board at the end of each round (`RandomGame.start_frame()` and `play_round()`). The page then replays those frames, with Play/Pause, a round slider and a speed slider (1 to 20 rounds a second). A captured territory's marker gets a dark ring for one frame. `?check=1` skips the replay and runs the speed test for `check_browser.py`.
 
 ## 11. Things for me to check
 

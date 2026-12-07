@@ -1,15 +1,90 @@
 <!DOCTYPE html>
 <!--
-  Calibration tool (milestone M3): shows the map image, asks you to click each
-  territory in order, then saves the positions as map.json
-  (CLAUDE.md section 5.2).
+  Calibration tool (milestone M3, CLAUDE.md section 5.2): shows the map image
+  and asks you to click each of the 42 territories in turn, then saves the
+  positions as web/map.json through the local server.
+
+  Start the local server from the project folder:
+      python scripts/serve_local.py
+  then open http://127.0.0.1:8000/calibrate.html
+
+  Territory names come from the engine (through Pyodide), so no map data is
+  written into this page. Positions are fractions of the image's width and
+  height (0 to 1), keyed by territory id.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Map calibration (coming soon)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Map calibration</title>
+  <style>
+    :root {
+      --ink: #1d232b;
+      --muted: #5d6773;
+      --line: #dde2e8;
+      --panel: #f5f7f9;
+      --accent: #2e6bd6;
+      --error: #b42318;
+      --warn: #8a5a00;
+      --dot: #e11d48;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--ink);
+      line-height: 1.4;
+    }
+    body { margin: 0; }
+    /* Fixed-height, single-line rows: changing text must never move the map
+       while you're clicking on it. */
+    header { padding: 8px 16px; border-bottom: 1px solid var(--line); background: #fff;
+             display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; }
+    h1 { font-size: 1.05rem; margin: 0; }
+    #prompt { height: 2.2rem; line-height: 2.2rem; padding: 0 16px; font-size: 1.05rem;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #prompt strong { font-size: 1.25rem; }
+    #prompt .where { color: var(--muted); }
+    .buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button { font: inherit; padding: 5px 14px; border: 1px solid var(--accent); border-radius: 6px;
+             background: #fff; color: var(--accent); cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    label.toggle { color: var(--muted); font-size: 0.92rem; user-select: none; }
+    #status { padding: 0 16px; height: 1.9rem; line-height: 1.9rem; font-size: 0.92rem; background: var(--panel);
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #status.error { background: #fdecea; color: var(--error); }
+    #status.warn { background: #fff4d6; color: var(--warn); }
+    #status.ok { background: #e8f6ec; color: #1e6b34; }
+    main { padding: 12px 16px; display: flex; justify-content: center; }
+    #map { position: relative; cursor: crosshair; user-select: none; background: var(--panel); }
+    #map.waiting { cursor: progress; }
+    #map.full { cursor: default; }
+    #map img { display: block; width: 100%; height: 100%; }
+    .dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+           background: var(--dot); border: 2px solid #fff; box-sizing: border-box;
+           box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); pointer-events: none; }
+    .dot.last { width: 16px; height: 16px; margin: -8px 0 0 -8px; background: #facc15; }
+    .dot span { position: absolute; left: 13px; top: -5px; white-space: nowrap; font-size: 11px; font-weight: 600;
+                color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
+    #map.no-names .dot span { display: none; }
+  </style>
 </head>
 <body>
-  <p>The calibration tool arrives in milestone M3.</p>
+  <header>
+    <h1>Map calibration</h1>
+    <div class="buttons">
+      <button id="undo" disabled title="Undo the last click (Cmd+Z)">Undo</button>
+      <button id="restart" disabled>Start again</button>
+      <button id="save" class="primary" disabled>Save map.json</button>
+      <label class="toggle"><input id="names" type="checkbox" checked> Show names</label>
+      <a href="./" class="toggle">Back to the game</a>
+    </div>
+  </header>
+  <div id="prompt" aria-live="polite">Loading…</div>
+  <div id="status" role="status">Click the middle of each territory, where its marker should go.</div>
+  <main>
+    <div id="map" class="waiting">
+      <img id="map-image" alt="The map to calibrate">
+      <div id="dots"></div>
+    </div>
+  </main>
+  <script type="module" src="calibrate.js"></script>
 </body>
 </html>
