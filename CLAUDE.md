@@ -4,6 +4,7 @@
 > - **Claude Project:** upload this file to the project's files. Paste section 9 ("How Claude should work with me") into the project's custom instructions.
 > - **Claude Code:** copy it into the root of the code folder as `CLAUDE.md`. Claude Code reads it automatically at the start of every session.
 > - **Keep it current:** when we make a decision, add it to the decisions log (section 10). This file is the project's memory.
+> - **Things for me to check:** section 11 is the running list of things to check in the app and decisions waiting on me. Tick them off there.
 
 ---
 
@@ -11,8 +12,8 @@
 
 Build a portfolio project, writing as much of the code as possible by vibe coding with Claude Code:
 
-1. **An exact copy of classic Risk** (the 42-territory classic map) that I can play in my browser. It starts with **1v1**. The board is drawn over a picture of the map.
-2. **An AI that gets better over time** by playing against itself. It starts with an **evolutionary algorithm**, then moves on to **neural-network self-play**.
+1. **An exact copy of classic Risk** (the 42-territory classic map) that I can play in my browser. The target is **6-player free-for-all (FFA)**, the way people actually play; the engine supports 2–6 players, and 1v1 is only a quick test mode. The board is drawn over a picture of the map.
+2. **An AI that gets better over time** by playing itself and other bots, and that plays FFA the way strong humans do: "good neighbour" truces, not being too greedy, remembering how each opponent has treated it, reacting to threats and to the leader. The machine-learning approach is being chosen (section 11).
 3. **A public demo** hosted on GitHub, where people can play the AI knowing it's an AI, plus a write-up of the results.
 
 This is not a commercial project.
@@ -38,7 +39,7 @@ This is not a commercial project.
 7. **Play fair.** Never use this AI in Risk: Global Domination's public or ranked games, and never relay its moves there. That breaks SMG's fair-play rules. People who play against the AI must know it's an AI.
 8. **Respect Hasbro and SMG's rights.** "RISK" is a Hasbro trademark, and the app's artwork belongs to SMG and Hasbro. Screenshots from the app stay private: they live in `assets/private/`, which Git ignores. The public repo and site use an original map drawing and a different name, such as "a Risk-style strategy game".
 
-## 4. Rules specification (classic rules, 1v1 first)
+## 4. Rules specification (classic rules, 2–6 players; 6-player FFA is the target)
 
 ### 4.1 Map: 42 territories, 6 continents, 83 borders
 
@@ -116,6 +117,7 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
    - Sort both sets of dice from highest to lowest and compare them in pairs. **Ties go to the defender.** Each side loses one army for each pair it loses.
    - **Capturing a territory:** you must move in at least as many armies as you rolled dice in the last roll, and at most `armies - 1`.
    - The engine supports both **single rolls** (for humans) and **blitz**: keep attacking until you capture the territory or fall to a stop limit. For blitz, use an exact, cached probability table of the final result, so a whole battle costs one random draw. That's much faster for training.
+   - **Blitz dice mode** (`dice_mode`): `balanced` (**default**, the app's Balanced Blitz) or `true_random`. Balanced Blitz takes the exact true-random table of final results and reshapes it, so very unlikely results can't happen and likely ones become more likely. Single rolls always use true-random dice, as in the app. See section 4.6.
 4. **Fortify** (optional, once per turn). Move armies from one of your territories to another, leaving at least 1 behind. `fortify_mode` is either `adjacent` (classic rules) or `connected` (through a chain of your own territories). The default is `connected`, which is what the app uses (section 4.6).
 5. **Draw a card** if you captured at least one territory this turn. Maximum one card per turn.
 
@@ -132,7 +134,7 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
 
 ### 4.4 Setup and end of game
 
-- **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
+- **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (7 each with 6 players, 21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
 - **Win:** the other player has no territories left.
 - **Turn limit:** stop at `max_turns` (default 500) and record a draw. Track how often this happens, because it can reveal bugs or bots that never attack.
 
@@ -153,17 +155,18 @@ Test them two ways: check the exact numbers by listing every possible roll, and 
 
 Answered on 2026-12-07, from my own checks in the app and from SMG's help pages ("WIKI - Card Trading", "WIKI - Draft", "WIKI - Fortify", "WIKI - Attack Blitz Roll" at smgstudio.freshdesk.com). The app isn't open source, so anything not listed here can only be checked by playing it.
 
-- [x] **Mode:** Classic map, 1v1, World Domination (win by taking every territory), **fixed cards**, and **no** fog of war, blizzards, portals or alliances. Ranked and casual only differ in whether the game changes your rank, so the settings above are what matter.
+- [x] **Mode:** Classic map, **6-player FFA** (1v1 only for quick tests), World Domination (win by taking every territory), **fixed cards**, and **no** fog of war, blizzards, portals or alliances. Ranked and casual only differ in whether the game changes your rank, so the settings above are what matter.
 - [x] **Cards:** fixed values 4 / 6 / 8 / 10 are confirmed by SMG. You must trade when you hold 5 cards. Traded cards go back into the bottom of the deck, so it never runs out. A set with a wild counts as the best-paying set it can make (our choice; the app doesn't say).
 - [ ] **Territory bonus with fixed cards:** SMG describes the +2 armies for owning a territory on a traded card only in its progressive-cards paragraph. Kept as a setting, `territory_card_bonus`, on by default (classic rules) until checked in the app.
 - [ ] **Wild cards:** SMG says there's one card per territory (42) plus jokers, without saying how many jokers. We use 2 (classic) until checked.
 - [x] **Fortify:** `connected`, along a chain of your own territories, once per turn. Confirmed in the app.
 - [x] **Neutral player:** none in 1v1. Confirmed in the app.
-- [ ] **Starting armies in 1v1:** not published anywhere. Default `starting_armies = 40` each (the classic two-player number), to check later: start a 1v1 game with auto setup and add up your troops.
-- [x] **Setup:** the app has auto setup (random territories and troops) and manual placement. We use auto setup (`setup_mode = "random"`, section 4.4).
+- [ ] **Starting armies:** not published anywhere. Defaults are the classic numbers, 20 each with 6 players and 40 each in 1v1, until checked in the app (section 11).
+- [x] **Setup:** the app has auto setup (random territories and troops) and manual placement. We use auto setup: territories are dealt at random, 21 each, and starting armies are spread at random (`setup_mode = "random"`, section 4.4). Confirmed by me.
 - [ ] **Territory names:** the app uses the section 4.1 names, except that it appears to call New Guinea "Papua New Guinea". The only list built from the app (a JetPunk quiz) says so, and SMG's pages don't list names. The display name is changed; the id stays `new_guinea`.
 - [x] **Draft:** at least 3 armies, `territories // 3`, plus bonuses for continents owned at the start of the turn, plus cards. Matches section 4.2 (SMG "WIKI - Draft").
-- [x] **Blitz:** we only build true-random dice (the "Balanced" algorithm isn't public). The app's slider for how many troops to commit is our blitz stop limit. After a blitz capture with 3 or more attacking troops, at least 3 move in, which matches section 4.2.
+- [x] **Blitz:** I want **Balanced Blitz** (default), with true random as an option. SMG published the app's dice code, Balanced Blitz included, at github.com/smgstudio/risk-dice (as of app version 3.3). Its v3.20 update (Steam news, April 2025) only changed how very large battles (over 2,000 troops) are estimated, "nothing to do with the balancing algorithm itself", so for real games the published method is exact. An independent Python version reproduced every published number we checked: SMG's README examples (3 v 2 round odds; 49 attackers needed for an 80% balanced win against 50), and the fan wiki's 1 attacker v 1 (41.7% true random, 36.5% balanced) and 3 v 1 (91.6% true random, 100% balanced). SMG's licence lets us read that code but not reproduce or publish any part of it, so how we include it in the public repo is waiting on me (section 11).
+- [x] **Blitz details:** the app's slider for how many troops to commit is our blitz stop limit. After a blitz capture with 3 or more attacking troops, at least 3 move in, which matches section 4.2. Manual rolls always use true-random dice, even in Balanced Blitz games.
 - [x] **Fog of war:** off.
 
 When a rule is still unclear, check this list and ask me. Don't guess.
@@ -274,7 +277,8 @@ These are the yardstick for everything that follows.
 
 ## 7. Evaluation: how we know it's better
 
-- Always report the **win rate, its 95% confidence interval, and the number of games**. In 1v1, chance is 50%.
+- Always report the **win rate, its 95% confidence interval, and the number of games**. In 6-player FFA, chance is 1 in 6 (16.7%); in 1v1 it's 50%. Rotate seats so every bot plays from every seat.
+- 6-player games needed to show a bot really beats 16.7% (two-sided 5% significance, 80% power): a true win rate of 20% needs ~1,025 games, 25% needs ~173, 30% needs ~71 and 35% needs ~39.
 - Make matches fair: use the same seeds for both sides and swap who goes first.
 - Rough number of 1v1 games needed to show a bot really beats 50% (two-sided 5% significance, 80% power):
 
@@ -289,7 +293,9 @@ These are the yardstick for everything that follows.
 
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
-- [ ] **M2 Rules:** the full 1v1 rules with tests (reinforcements, dice odds, blitz, cards, fortify, winning). 10,000 random-vs-random games finish with no errors, and games/sec is recorded.
+> Sections 6–8 were written for 1v1. They'll be rewritten for 6-player FFA once I've chosen the machine-learning approach (section 11).
+
+- [ ] **M2 Rules:** the full rules for 2–6 players with tests (reinforcements, dice odds, blitz, cards, fortify, winning). 10,000 random-vs-random games finish with no errors, and games/sec is recorded.
 - [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full game against `RandomBot`.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot`, plus a tournament script that reports win rates with confidence intervals.
 - [ ] **M5 Evolution:** `HeuristicBot` with evolutionary training, a progress chart, and saved champion weights.
@@ -327,7 +333,33 @@ These are the yardstick for everything that follows.
   - We copy the app's Classic 1v1 World Domination game: fixed cards, `connected` fortify, no neutral player, and no fog of war, blizzards, portals or alliances (section 4.6).
   - `starting_armies` defaults to 40 each until checked in the app. `territory_card_bonus` stays on until checked for fixed cards.
   - New Guinea's display name is "Papua New Guinea", to match the app. Its id stays `new_guinea`.
+  - Blitz uses Balanced Blitz by default (`dice_mode = "balanced"`), with true random as an option. Single rolls are always true random.
+  - Setup is random: territories dealt at random (21 each) and starting armies spread at random.
+  - Things for me to check now live in one list, section 11.
+  - **The target is now 6-player FFA, not 1v1**, because that's how people actually play. The engine supports 2–6 players from the start. The AI has to handle multiplayer social play: truces with neighbours, not being too greedy, memory of how each opponent behaved, and ganging up on the leader. This replaces "We start with 1v1" above.
   - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
+
+## 11. Things for me to check
+
+The one running list. Claude adds items here and ticks them off once I've answered. Answers go into section 4.6 and the decisions log.
+
+### Decisions waiting on me
+
+- [ ] **Which machine-learning approach** for the 6-player FFA AI (options proposed in chat on 2026-12-07). The answer rewrites sections 6–8.
+- [ ] **How the AI and human players communicate:** moves only (no talking, like "no-press" Diplomacy), simple signals on the web page (offer or accept a truce, warn someone), or real chat through a language model (needs a server, so it would break the no-server rule).
+- [ ] **Balanced Blitz and SMG's licence:** (a) we write our own Python version of the method and credit SMG, (b) I email SMG first to ask permission, or (c) public site uses true random only, and Balanced Blitz stays in private/local training.
+- [ ] **Connect GitHub to Claude** (claude.ai → Settings → Connectors → GitHub), so Claude can commit and push from chat and I only click Sync in VS Code.
+
+### Things to check in the app
+
+- [ ] **Starting armies in 6-player FFA:** start a 6-player Classic game with auto setup and add up your troops (we assume 20 each, the board-game number). Optionally the same for 1v1 (we assume 40).
+- [ ] **Turn order:** is it random, and do later players get anything extra (for example more troops)? We assume random order and no compensation.
+- [ ] **Talking in FFA:** what can players say to each other in the app (chat, emotes, preset messages)? How do good players signal a truce?
+- [ ] **+2 territory bonus with fixed cards:** trade a set showing a territory you own. Do 2 extra troops appear there? (We assume yes.)
+- [ ] **Wild cards:** how many are in the deck? (We assume 2.)
+- [ ] **Sets with a wild, fixed cards:** for example infantry + cavalry + wild. Does the app pay 10 (one of each) or something else? (We assume the best value.)
+- [ ] **Opponent's cards:** can you see how many cards your opponent holds, and which types? (This decides what the AI is allowed to see.)
+- [ ] **New Guinea's name:** "Papua New Guinea" or "New Guinea"? (We assume Papua New Guinea.)
 
 ---
 
