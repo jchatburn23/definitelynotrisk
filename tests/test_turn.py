@@ -218,6 +218,40 @@ def test_the_bonus_is_placed_straight_away_not_added_to_the_armies_to_place():
     assert new.armies_to_place == state.armies_to_place + 6
 
 
+def test_trade_value_names_the_value_and_the_bonus_territory():
+    a, b, c = cards_for("III")
+    state = turn_start((a, b, c), owned={b, c})
+    player = state.current_player
+    assert game.trade_value(state, player, (a, b, c)) == (4, b, 2)
+    assert game.trade_value(state, player, (c, a, b)) == (4, c, 2)
+    other = state.turn_order[1]  # owns a, so a gets the bonus if they trade
+    assert game.trade_value(state, other, (a, b, c)) == (4, a, 2)
+    assert game.trade_value(turn_start((a, b, c), owned=set()), player, (a, b, c)) == (4, None, 0)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_trade_value_says_exactly_what_trading_does(seed):
+    """For random hands, rules and boards, trade_value() matches step()."""
+    rng = np.random.default_rng(seed)
+    # Every hand of 5 or more cards holds a set.
+    hand = tuple(int(c) for c in rng.choice(45, size=int(rng.integers(5, 8)), replace=False))
+    card_mode = "fixed" if seed % 2 else "progressive"
+    state = turn_start(hand, owned=None, seed=seed, card_mode=card_mode, territory_card_bonus=bool(seed % 3),
+                       sets_traded=int(rng.integers(0, 8)))  # fmt: skip
+    assert state.phase == "trade"
+    for cards in valid_sets(hand):
+        for order in itertools.permutations(cards):
+            gain = game.trade_value(state, state.current_player, order)
+            new = checked_step(state, TradeCards(order))
+            assert new.armies_to_place - state.armies_to_place == gain.armies
+            changed = np.flatnonzero(new.armies != state.armies).tolist()
+            if gain.bonus_territory is None:
+                assert changed == [] and gain.bonus_armies == 0
+            else:
+                assert changed == [gain.bonus_territory]
+                assert new.armies[gain.bonus_territory] - state.armies[gain.bonus_territory] == gain.bonus_armies == 2
+
+
 # --- When trading is allowed or forced --------------------------------------
 
 

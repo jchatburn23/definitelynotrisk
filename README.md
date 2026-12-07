@@ -15,14 +15,14 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`, with 668 tests.
+players (6-player free-for-all by default) in `engine/`, with 713 tests.
 10,000 games between random bots ran with no errors.
 
-M3, playing in the browser, is under way. The engine runs in a web page
-through [Pyodide](https://pyodide.org) and plays exactly the same games there
-as in Python (below). You can now play a whole game on the map against five
-AI bots (random bots for now). See
-[`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
+M3, playing in the browser, is done. The engine runs in a web page through
+[Pyodide](https://pyodide.org) and plays exactly the same games there as in
+Python (below), and you can play a whole game on the map against five AI bots
+(random bots for now). See [`CLAUDE.md` section 8](CLAUDE.md#8-milestones)
+for all the milestones.
 
 ## Running it
 
@@ -58,8 +58,10 @@ ring. Click one, then use the panel on the right:
 - *Move in* after a capture with the slider, then attack again or **End attacks**.
 - *Fortify* once: click where from, then where to, then the amount; or end
   your turn without fortifying.
-- *Cards*: when you hold a set, the panel lists each set with its value. With 5
-  cards you must trade.
+- *Cards*: **Your cards** always shows your hand (each card's territory and
+  symbol, with a green +2 when you own the territory), every set you could
+  trade and what it would pay now. At the start of your turn the panel offers
+  each set to trade. With 5 cards you must trade.
 
 The bots move one move at a time; **Bot speed** sets the delay. **Let a bot
 play my seat** hands your seat to a random bot. At the end the page shows

@@ -4,6 +4,7 @@ Written so far:
 
 - ``new_game(rules, rng) -> GameState``: random setup (section 4.4).
 - ``reinforcements(state, player)``: armies for the start of a turn (section 4.2).
+- ``trade_value(state, player, cards)``: what trading a set would give.
 - ``step(state, action, rng) -> GameState``: every part of a turn
   (trading, placing, attacking, moving in, fortifying), knocking players
   out, winning, and the draw at ``max_rounds``. It never changes the old
@@ -245,6 +246,38 @@ def _territory(value, what: str) -> int:
     return t
 
 
+class TradeValue(NamedTuple):
+    """What trading one set gives, from ``trade_value()``.
+
+    - ``armies``: armies added to those still to place.
+    - ``bonus_territory``: the territory that gets the +2 territory bonus
+      straight away, or None.
+    - ``bonus_armies``: 2 with a bonus territory, otherwise 0.
+    """
+
+    armies: int
+    bonus_territory: int | None
+    bonus_armies: int
+
+
+def trade_value(state: GameState, player: int, cards) -> TradeValue:
+    """What trading ``cards``, a valid set, would give ``player`` now.
+
+    The set's value comes from ``rules.card_mode`` (section 4.3). With
+    ``territory_card_bonus`` on, the first card, in the order given, whose
+    territory the player owns gets +2 armies; at most one card per trade.
+    ``step()`` uses this for every trade, so the page and the bots can ask
+    what a set is worth without playing it. It doesn't check that the
+    cards make a valid set or that the player holds them.
+    """
+    armies = set_value(cards, state.rules, state.sets_traded)
+    if state.rules.territory_card_bonus:
+        for card in cards:
+            if not is_wild(card) and state.owners[card] == player:
+                return TradeValue(armies, int(card), TERRITORY_BONUS)
+    return TradeValue(armies, None, 0)
+
+
 def _trade(state: GameState, action: TradeCards) -> GameState:
     player = state.current_player
     hand = state.hands[player]
@@ -265,16 +298,12 @@ def _trade(state: GameState, action: TradeCards) -> GameState:
             f"{names} isn't a valid set: trade three of one symbol, one of each, or any two plus a wild"
         )
 
+    gain = trade_value(state, player, cards)
     new = state.copy()
-    new.armies_to_place += set_value(cards, state.rules, state.sets_traded)
+    new.armies_to_place += gain.armies
     new.sets_traded += 1
-    if state.rules.territory_card_bonus:
-        # +2 on the first card, in the order given, whose territory the
-        # player owns. At most once per trade.
-        for card in cards:
-            if not is_wild(card) and new.owners[card] == player:
-                new.armies[card] += TERRITORY_BONUS
-                break
+    if gain.bonus_territory is not None:
+        new.armies[gain.bonus_territory] += gain.bonus_armies
     kept = tuple(c for c in hand if c not in cards)
     new.hands = state.hands[:player] + (kept,) + state.hands[player + 1 :]
     new.draw_pile = state.draw_pile + cards  # traded cards go to the bottom

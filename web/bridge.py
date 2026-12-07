@@ -47,8 +47,29 @@ from engine.actions import (
     action_to_dict,
     legal_actions,
 )
-from engine.cards import SYMBOL_NAMES, card_symbol, is_wild
-from engine.game import finishing_order, is_terminal, new_game, play_game, step, step_with_battle, winner
+from engine.cards import (
+    ARTILLERY,
+    CAVALRY,
+    FIXED_SET_VALUE,
+    INFANTRY,
+    MUST_TRADE_AT,
+    ONE_OF_EACH_VALUE,
+    SYMBOL_NAMES,
+    TERRITORY_BONUS,
+    card_symbol,
+    is_wild,
+    valid_sets,
+)
+from engine.game import (
+    finishing_order,
+    is_terminal,
+    new_game,
+    play_game,
+    step,
+    step_with_battle,
+    trade_value,
+    winner,
+)
 from engine.map_classic import (
     CONTINENT_BONUS,
     CONTINENT_MASK,
@@ -300,6 +321,10 @@ class HumanGame:
             "armies": state.armies.tolist(),
             "continents": continents,
             "hand": [self._card(c) for c in state.hands[self.human_seat]],
+            "hand_sets": [self._set(cards) for cards in valid_sets(state.hands[self.human_seat])],
+            "set_values": self._set_values(),
+            "card_bonus": TERRITORY_BONUS if self.rules.territory_card_bonus else 0,
+            "must_trade_at": MUST_TRADE_AT,
             "dice_mode": state.rules.dice_mode,
             "legal": self._legal() if yours else None,
             "moves": len(self.actions),
@@ -317,6 +342,26 @@ class HumanGame:
             "yours": not wild and int(self.state.owners[card]) == self.human_seat,
         }
 
+    def _set(self, cards) -> dict:
+        """A valid set of the human's and what trading it now would give,
+        from ``trade_value`` (the engine)."""
+        gain = trade_value(self.state, self.human_seat, cards)
+        return {
+            "cards": [int(c) for c in cards],
+            "armies": gain.armies,
+            "bonus_territory": gain.bonus_territory,
+            "bonus_armies": gain.bonus_armies,
+        }
+
+    def _set_values(self) -> list[dict]:
+        """What each kind of set pays with fixed cards, for the page's key
+        (from engine/cards.py). Empty for progressive cards, whose values
+        depend on how many sets have been traded, and with no cards."""
+        if self.rules.card_mode != "fixed":
+            return []
+        three = [(f"3 {SYMBOL_NAMES[s]}", FIXED_SET_VALUE[s]) for s in (INFANTRY, CAVALRY, ARTILLERY)]
+        return [{"name": name, "armies": armies} for name, armies in three + [("one of each", ONE_OF_EACH_VALUE)]]
+
     def _legal(self) -> dict:
         """The moves the human may make now, in a form the page can use,
         all taken from ``legal_actions`` (the engine)."""
@@ -324,20 +369,7 @@ class HumanGame:
         actions = legal_actions(state)
         phase = state.phase
         if phase == "trade":
-            sets = []
-            for a in actions:
-                if isinstance(a, TradeCards):
-                    # A preview: trades draw no random numbers, and this rng is thrown away anyway.
-                    after = step(state, a, np.random.default_rng(0))
-                    bonus = np.flatnonzero(after.armies != state.armies).tolist()
-                    sets.append(
-                        {
-                            "cards": list(a.cards),
-                            "armies": after.armies_to_place - state.armies_to_place,
-                            "bonus_territory": bonus[0] if bonus else None,
-                            "bonus_armies": int(after.armies[bonus[0]] - state.armies[bonus[0]]) if bonus else 0,
-                        }
-                    )
+            sets = [self._set(a.cards) for a in actions if isinstance(a, TradeCards)]
             return {"sets": sets, "can_skip": any(isinstance(a, SkipTrade) for a in actions)}
         if phase == "reinforce":
             return {

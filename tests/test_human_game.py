@@ -148,8 +148,8 @@ def test_the_view_hides_the_bots_cards_and_the_draw_pile():
     assert not {"hands", "draw_pile", "sets_traded"} & set(v)
     assert set(v) == {
         "seed", "human_seat", "players", "turn_order", "current_player", "your_turn", "bot_to_move", "phase",
-        "round", "max_rounds", "turn", "armies_to_place", "owners", "armies", "continents", "hand", "dice_mode",
-        "legal", "moves", "over", "result",
+        "round", "max_rounds", "turn", "armies_to_place", "owners", "armies", "continents", "hand", "hand_sets",
+        "set_values", "card_bonus", "must_trade_at", "dice_mode", "legal", "moves", "over", "result",
     }  # fmt: skip
 
 
@@ -163,6 +163,58 @@ def test_cards_in_hand_say_their_symbol_and_whether_you_own_the_territory():
         {"id": NORTHWEST, "symbol": "cavalry", "territory": NORTHWEST, "name": "Northwest Territory", "yours": False},
         {"id": 42, "symbol": "wild", "territory": None, "name": "Wild", "yours": False},
     ]
+
+
+def test_your_hand_always_lists_its_valid_sets_and_what_each_pays():
+    # Alaska (0) and Alberta (3) are infantry, Northwest Territory (1) cavalry, 42 wild.
+    game = scene("attack")
+    own(game, ALBERTA, 0, 2)
+    own(game, ALASKA, 3, 2)
+    own(game, NORTHWEST, 2, 2)
+    give_cards(game, {0: (ALASKA, ALBERTA, NORTHWEST, 42)})
+    v = view(game)
+    assert v["legal"] is not None and "sets" not in v["legal"]  # not the trade phase
+    # Alaska + Alberta + Northwest Territory is infantry, infantry, cavalry: not a set.
+    assert v["hand_sets"] == [
+        {"cards": [ALASKA, ALBERTA, 42], "armies": 4, "bonus_territory": ALBERTA, "bonus_armies": 2},
+        {"cards": [ALASKA, NORTHWEST, 42], "armies": 10, "bonus_territory": None, "bonus_armies": 0},
+        {"cards": [ALBERTA, NORTHWEST, 42], "armies": 10, "bonus_territory": ALBERTA, "bonus_armies": 2},
+    ]
+    # On a bot's turn too.
+    game.state.current_player = 3
+    assert view(game)["hand_sets"] == v["hand_sets"]
+
+
+def test_a_hand_with_no_set_lists_none():
+    game = scene("reinforce", armies_to_place=3)
+    give_cards(game, {0: (ALASKA, ALBERTA, NORTHWEST, NORTHWEST + 3)})  # I, I, C, C: no set
+    assert view(game)["hand_sets"] == []
+    give_cards(game, {0: ()})
+    assert view(game)["hand_sets"] == []
+
+
+def test_the_key_to_set_values_and_the_trade_limit():
+    v = view(HumanGame(0))
+    assert v["set_values"] == [
+        {"name": "3 infantry", "armies": 4},
+        {"name": "3 cavalry", "armies": 6},
+        {"name": "3 artillery", "armies": 8},
+        {"name": "one of each", "armies": 10},
+    ]
+    assert v["must_trade_at"] == 5 and v["card_bonus"] == 2
+    game = HumanGame(0)
+    game.rules = RuleSet(card_mode="progressive", territory_card_bonus=False)
+    v = view(game)
+    assert v["set_values"] == [] and v["card_bonus"] == 0  # progressive values change as sets are traded
+
+
+def test_in_the_trade_phase_the_hand_sets_are_the_sets_you_can_trade():
+    game = trade_scene((0, 1, 2, 3, 4), owned=(2,))
+    v = view(game)
+    assert v["hand_sets"] == v["legal"]["sets"]
+    assert [s["cards"] for s in v["hand_sets"]] == [list(s) for s in valid_sets((0, 1, 2, 3, 4))]
+    assert len(v["hand_sets"]) == 4  # the one artillery (2) with each infantry and each cavalry
+    assert all(s["armies"] == 10 and s["bonus_territory"] == 2 for s in v["hand_sets"])
 
 
 def test_continent_owners():

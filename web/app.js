@@ -326,13 +326,12 @@ function tradePanel(off) {
   ];
   const byId = new Map(view.hand.map((c) => [c.id, c]));
   for (const s of legal.sets) {
-    const bonus = s.bonus_territory === null ? "" : `, +${s.bonus_armies} on ${tname(s.bonus_territory)}`;
     parts.push(
       el(
         "div",
         { class: "set", onmouseenter: () => hotCards(s.cards), onmouseleave: () => hotCards([]) },
         ...s.cards.map((id) => cardChip(byId.get(id))),
-        el("span", { class: "value" }, `${s.armies} armies${bonus}`),
+        el("span", { class: "value" }, setValue(s)),
         el("button", { class: "primary", disabled: off, "data-do": "trade", "data-cards": s.cards.join(","), onclick: () => play({ type: "trade", cards: s.cards }) }, "Trade")
       )
     );
@@ -551,15 +550,30 @@ function fortifyPanel(off) {
   return parts;
 }
 
+// One card: its symbol and territory. A green "+2" badge means you own the
+// territory, so trading the card would put the territory bonus there.
 function cardChip(card, inSet = false) {
+  const wild = card.symbol === "wild";
+  const bonus = card.yours && view.card_bonus > 0;
   const chip = el(
     "span",
-    { class: `card${card.yours ? " yours" : ""}${inSet ? " in-set" : ""}`, title: card.yours ? `You own ${card.name}` : card.symbol },
-    el("span", { class: "sym" }, SYMBOLS[card.symbol]),
-    card.name
+    {
+      class: `card${card.yours ? " yours" : ""}${inSet ? " in-set" : ""}`,
+      title: wild ? "Wild: stands in for any symbol" : `${card.name}, ${card.symbol}${card.yours ? ". You own it." : ""}`,
+    },
+    el("span", { class: `sym ${card.symbol}` }, SYMBOLS[card.symbol]),
+    el("span", { class: "card-name" }, card.name),
+    wild ? null : el("span", { class: "card-kind" }, card.symbol),
+    bonus ? el("span", { class: "card-bonus" }, `+${view.card_bonus}`) : null
   );
   chip.dataset.card = card.id;
   return chip;
+}
+
+// What a set gives, e.g. "10 armies, +2 on Brazil".
+function setValue(s) {
+  const bonus = s.bonus_territory === null ? "" : `, +${s.bonus_armies} on ${tname(s.bonus_territory)}`;
+  return `${s.armies} armies${bonus}`;
 }
 
 function hotCards(ids) {
@@ -568,13 +582,49 @@ function hotCards(ids) {
   }
 }
 
+// Your hand, always: every card, which three-card sets you could trade and
+// what each would give now, and the key to set values. All from the view.
 function renderHand() {
-  if (view.hand.length === 0) {
+  const n = view.hand.length;
+  $("hand-count").textContent = n === 0 ? "" : `(${n})`;
+  if (n === 0) {
     $("hand").replaceChildren(el("span", { class: "muted" }, "None yet. Take a territory in a turn to draw one."));
-    return;
+  } else {
+    const inSet = new Set(view.hand_sets.flatMap((s) => s.cards));
+    $("hand").replaceChildren(...view.hand.map((c) => cardChip(c, inSet.has(c.id))));
   }
-  const inSet = new Set(view.your_turn && view.phase === "trade" ? view.legal.sets.flatMap((s) => s.cards) : []);
-  $("hand").replaceChildren(...view.hand.map((c) => cardChip(c, inSet.has(c.id))));
+
+  const byId = new Map(view.hand.map((c) => [c.id, c]));
+  const parts = [];
+  if (view.hand_sets.length > 0) {
+    parts.push(el("p", { class: "sets-title" }, `${plural(view.hand_sets.length, "set", "sets")} you could trade now:`));
+    const list = el("ul", { class: "hand-sets" });
+    for (const s of view.hand_sets) {
+      list.append(
+        el(
+          "li",
+          { onmouseenter: () => hotCards(s.cards), onmouseleave: () => hotCards([]) },
+          el("span", { class: "set-cards" }, s.cards.map((id) => byId.get(id).name).join(" + ")),
+          el("span", { class: "value" }, setValue(s))
+        )
+      );
+    }
+    parts.push(list);
+  } else if (n > 0) {
+    parts.push(el("p", { class: "muted" }, "No set yet."));
+  }
+  const key = view.set_values.map((v) => `${v.name} ${v.armies}`).join(" · ");
+  parts.push(
+    el(
+      "p",
+      { class: "muted key" },
+      "A set is three of one symbol, one of each, or any two plus a wild (★)." +
+        (key ? ` Values: ${key}.` : "") +
+        (view.card_bonus > 0 ? ` +${view.card_bonus}: you own that territory, so trading the card puts ${view.card_bonus} armies there.` : "") +
+        ` With ${view.must_trade_at} cards you must trade.`
+    )
+  );
+  $("hand-sets").replaceChildren(...parts);
 }
 
 function renderPlayers() {

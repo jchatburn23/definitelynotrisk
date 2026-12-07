@@ -344,10 +344,10 @@ These are the yardstick for everything that follows.
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
-- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map. Calibration done 2026-12-07. Step 3 done 2026-12-07: the page plays a whole game, me against five `RandomBot`s, with a game log to download and `scripts/replay_log.py` to replay it; checked in headless Chrome by clicking through whole games. Waiting for me to play a full game myself (section 11).
+- [x] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map. Calibration done 2026-12-07. Step 3 done 2026-12-07: the page plays a whole game, me against five `RandomBot`s, with a game log to download and `scripts/replay_log.py` to replay it; checked in headless Chrome by clicking through whole games. **Done 2026-12-07:** I played a full game in the browser and its log replayed fine. Wrap-up: the page always shows my hand, with each card's territory and symbol, the sets I could trade and what each pays.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
-- [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots.
+- [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots. Nice to have: animations and polish.
 - [ ] **M7 Next AI stage** (B or D, still to choose) beats the evolved bot by a statistically significant margin.
 - [ ] **M8 Humans and write-up:** play-testing with volunteers and a README or blog post with results and charts.
 
@@ -427,6 +427,8 @@ These are the yardstick for everything that follows.
   - **Game log format, version 1:** `format`, `version`, `seed`, `human_seat`, `players`, `rules`, `actions` (every move in order as `{"seat", "action"}`), `over`, `result` and `final_state` (`GameState.to_json()`). The page adds `made_with` (commit, Pyodide, Python and numpy versions, time saved). `scripts/replay_log.py` sets the game up from the seed and rules, replays every move with `step()` and checks it ends in the same state and result.
   - **Names and colours:** I'm "You" and always red; the bots are "Bot 1" to "Bot 5" by seat, each with an AI badge (ground rule 7). `?seat=N` puts me in another seat.
   - **Bots move one move at a time** with an adjustable delay (Bot speed, 0 to 1,000 ms, default 150). "Let a bot play my seat" hands my seat to its RandomBot (`autoplay_action()`). After I'm knocked out, "Finish the game now" plays the bots with no delay.
+  - **M3 is done.** I played a full game against five `RandomBot`s and its log replayed fine.
+  - **The page always shows my hand:** every card's territory and symbol, a green +2 on cards whose territory I own, every valid set I hold with what it would pay now (`hand_sets` in the view, on every turn, bots' turns included), and a key to the set values. What a set pays comes from `trade_value(state, player, cards)` in `engine/game.py`, which `step()` also uses for every trade, so the page and the engine can't disagree.
   - **`check_browser.py` now plays a whole game by clicking:** in `?check=1` mode a RandomBot chooses each of my moves and the page makes it by clicking the highlighted markers and buttons and setting the sliders. Each click must make exactly that move. If a RandomBot makes every move for my seat, the game must be exactly game `seed` of `random_games.py`, with the same log (compared by SHA-256), and the log must replay exactly. Checked for deals 0, 1 and 7.
 
 ## 11. Things for me to check
@@ -444,7 +446,7 @@ The one running list. Claude adds items here and ticks them off once I've answer
 
 ### Things to check in the web page
 
-- [ ] **Play a full game in the browser** (M3): `python scripts/serve_local.py`, then http://127.0.0.1:8000. Is anything confusing, slow or wrong? Download the log at the end and run `python scripts/replay_log.py` on it.
+- [x] **Play a full game in the browser** (M3): done 2026-12-07; the downloaded log replayed fine. My one request, to always show my hand and its sets, is done.
 
 ### Things to check in the app
 

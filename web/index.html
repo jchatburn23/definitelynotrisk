@@ -115,9 +115,20 @@
     .continents div { display: flex; justify-content: space-between; }
 
     .cards { display: flex; gap: 5px; flex-wrap: wrap; }
-    .card { border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; font-size: 0.82rem; background: var(--panel); }
-    .card .sym { font-weight: 700; margin-right: 4px; }
-    .card.yours { border-color: #7a9a4a; }
+    .card { display: inline-flex; align-items: baseline; gap: 4px; border: 1px solid var(--line); border-radius: 6px;
+            padding: 3px 7px; font-size: 0.82rem; background: var(--panel); }
+    .card .sym { font-weight: 700; display: inline-block; min-width: 1.3em; text-align: center; border-radius: 3px;
+                 background: #e3e7ec; align-self: center; }
+    .card .sym.wild { background: #ffe08a; }
+    .card .card-kind { color: var(--muted); font-size: 0.9em; }
+    .card .card-bonus { font-size: 0.78em; font-weight: 700; color: #fff; background: #4d7f1f; border-radius: 3px;
+                        padding: 0 3px; align-self: center; }
+    .sets-title { font-size: 0.86rem; margin-top: 8px; }
+    ul.hand-sets { list-style: none; margin: 2px 0 4px; padding: 0; max-height: 180px; overflow-y: auto; font-size: 0.84rem; }
+    ul.hand-sets li { display: flex; gap: 8px; justify-content: space-between; padding: 2px 4px; border-top: 1px solid var(--line); }
+    ul.hand-sets li:hover { background: #fff8e1; }
+    ul.hand-sets .value { font-weight: 600; white-space: nowrap; }
+    .key { font-size: 0.78rem; margin-top: 6px; }
     .card.in-set { border-color: var(--accent); background: #eef4ff; }
     .card.hot { border-color: #111; background: #ffe9a8; }
     .set { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--line); margin: 5px 0; }
@@ -189,8 +200,9 @@
       </section>
       <section id="action" class="box waiting"><p class="muted">Loading…</p></section>
       <section class="box">
-        <h3>Your cards</h3>
+        <h3>Your cards <span id="hand-count" class="muted"></span></h3>
         <div id="hand" class="cards"><span class="muted">None yet. Take a territory in a turn to draw one.</span></div>
+        <div id="hand-sets"></div>
       </section>
       <section class="box">
         <h3>Players, in turn order</h3>
