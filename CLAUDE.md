@@ -24,7 +24,7 @@ This is not a commercial project.
 - **Already installed:** VS Code (with the Python, Pylance and Jupyter extensions), the Claude Code extension for VS Code, Anaconda (`/opt/anaconda3`), Python 3.12, and Git (from Apple's Command Line Tools).
 - **Python environment:** the conda environment `risk` (Python 3.12), at `/opt/anaconda3/envs/risk`. Packages come from conda-forge only (see `environment.yml`).
 - **Code folder:** `~/Code/risk-ai`, deliberately **not** in OneDrive or iCloud. Sync tools can corrupt `.git` folders and struggle with large training files. **GitHub is the backup.**
-- **GitHub:** I have an account. The repo will be public so it can be hosted for free on GitHub Pages.
+- **GitHub:** account `jchatburn23`. The public repo is https://github.com/jchatburn23/definitelynotrisk, so the site will be at https://jchatburn23.github.io/definitelynotrisk/ once GitHub Pages is set up (M6).
 - **Possible extra compute later:** the KCL CREATE HPC cluster. Only use it with written permission from my supervisor and from e-research@kcl.ac.uk. Jobs go through the Slurm queue. Each job can run for at most 48 hours, and each user can use at most 8 A100 GPUs at a time, so training must save its progress and be able to resume. Any outputs must acknowledge CREATE.
 
 ## 3. Ground rules (don't break these)
@@ -280,7 +280,7 @@ These are the yardstick for everything that follows.
 
 ## 8. Milestones
 
-- [ ] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub).
+- [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [ ] **M2 Rules:** the full 1v1 rules with tests (reinforcements, dice odds, blitz, cards, fortify, winning). 10,000 random-vs-random games finish with no errors, and games/sec is recorded.
 - [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full game against `RandomBot`.
@@ -316,6 +316,7 @@ These are the yardstick for everything that follows.
   - The Git branch is `main`, because the GitHub Pages workflow publishes on pushes to `main`.
   - Commits use the GitHub "noreply" email address, so no personal email address appears in the public repo.
   - Test settings live in `pyproject.toml`, so `python -m pytest` works from the project folder.
+  - The public repo is called `definitelynotrisk`. The local folder stays `~/Code/risk-ai`.
   - Each territory has a stable `snake_case` id that never changes, a separate display name, and a fixed index from 0 to 41. Display names can follow the app later (section 4.6) without breaking anything. The engine works with indices and numpy arrays (`NEIGHBOURS`, `ADJACENCY`, `CONTINENT_MASK` in `engine/map_classic.py`).
 
 ---
