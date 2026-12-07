@@ -14,7 +14,7 @@ from engine import cards
 from engine import map_classic as m
 from engine.game import new_game, reinforcements
 from engine.rules import RuleSet
-from engine.state import GameState
+from engine.state import JSON_VERSION, GameState
 
 PLAYER_COUNTS = [2, 3, 4, 5, 6]
 SEEDS = range(20)
@@ -92,6 +92,7 @@ def test_the_game_starts_at_the_first_players_reinforce_phase(n):
     assert state.current_player == state.turn_order[0]
     assert state.phase == "reinforce"
     assert state.turn == 1
+    assert state.armies_to_place == reinforcements(state, state.current_player)
     assert state.hands == ((),) * n
     assert state.sets_traded == 0
     assert state.captured_this_turn is False
@@ -167,6 +168,7 @@ def mid_game_state():
     state.current_player = state.turn_order[2]
     state.phase = "attack"
     state.turn = 14
+    state.armies_to_place = 6
     state.hands = ((0, 13, 42), (), (5,), (), (7, 8, 9, 10), ())
     state.draw_pile = state.draw_pile[9:] + (1, 2)
     state.sets_traded = 3
@@ -193,13 +195,14 @@ def test_json_round_trip_of_a_mid_game_state():
 
 
 def test_json_keeps_non_default_rules():
-    rules = RuleSet(num_players=3, card_mode="progressive", wild_cards=0, starting_armies=40, max_turns=80)
+    rules = RuleSet(num_players=3, card_mode="progressive", wild_cards=0, starting_armies=40, max_rounds=80)
     state = new_game(rules, np.random.default_rng(0))
     assert GameState.from_json(state.to_json()).rules == rules
 
 
 def test_json_from_another_version_is_rejected():
-    text = game().to_json().replace('"version":1', '"version":99')
+    text = game().to_json().replace(f'"version":{JSON_VERSION}', '"version":99')
+    assert '"version":99' in text
     with pytest.raises(ValueError):
         GameState.from_json(text)
 

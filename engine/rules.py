@@ -54,7 +54,8 @@ class RuleSet:
       False, as in the app. Only allowed with 2 players, and not built yet.
     - ``defender_always_max``: the defender always rolls as many dice as it
       can. Default True.
-    - ``max_turns``: the game stops as a draw after this many turns. Default 500.
+    - ``max_rounds``: the game stops as a draw after this many rounds. A
+      round is one turn for every player still in the game. Default 200.
     """
 
     num_players: int = 6
@@ -67,7 +68,7 @@ class RuleSet:
     starting_armies: int | None = None
     neutral_player: bool = False
     defender_always_max: bool = True
-    max_turns: int = 500
+    max_rounds: int = 200
 
     def __post_init__(self) -> None:
         _check_int("num_players", self.num_players, low=2, high=6)
@@ -86,7 +87,7 @@ class RuleSet:
         if self.neutral_player and self.num_players != 2:
             raise ValueError("neutral_player is only for 2-player games")
         _check_bool("defender_always_max", self.defender_always_max)
-        _check_int("max_turns", self.max_turns, low=1)
+        _check_int("max_rounds", self.max_rounds, low=1)
 
     @property
     def starting_armies_each(self) -> int:

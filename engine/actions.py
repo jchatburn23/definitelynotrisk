@@ -1,6 +1,131 @@
 """Action types and ``legal_actions(state)``.
 
-To be written in milestone M2. Each turn is broken into small decisions
-(CLAUDE.md section 5.1): trade, reinforce, attack (single roll or blitz),
-move in after a capture, and fortify.
+Each turn is broken into small decisions (CLAUDE.md section 5.1), and each
+decision is one small, unchangeable action:
+
+=================  ==========================================================
+Phase              Actions
+=================  ==========================================================
+trade              ``TradeCards(cards)``, or ``SkipTrade()`` unless forced
+reinforce          ``Place(territory, armies)``
+attack             ``Attack(source, target)`` or ``EndAttack()`` (next step)
+move_in            ``MoveIn(armies)`` (next step)
+fortify            ``Fortify(source, target, armies)`` or ``SkipFortify()``
+                   (next step)
+=================  ==========================================================
+
+Territories are indices from map_classic.py and cards are card ids from
+cards.py. Pass an action to ``step()`` in game.py.
+
+Actions are NamedTuples, but an action only equals an action of the same
+type. Plain NamedTuples compare as bare tuples, so ``SkipTrade()`` would
+equal ``SkipFortify()`` and ``Place(3, 5)`` would equal ``Attack(3, 5)``.
 """
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import numpy as np
+
+from engine.cards import MUST_TRADE_AT, valid_sets
+from engine.state import GameState
+
+
+class IllegalActionError(ValueError):
+    """An action that isn't allowed in this state. The message says why."""
+
+
+class TradeCards(NamedTuple):
+    """Trade three cards for armies. Their order picks the +2 territory bonus."""
+
+    cards: tuple[int, int, int]
+
+
+class SkipTrade(NamedTuple):
+    """Don't trade (or stop trading) this turn. Not allowed holding 5+ cards."""
+
+
+class Place(NamedTuple):
+    """Place ``armies`` (1 to all that are left) on your own ``territory``."""
+
+    territory: int
+    armies: int
+
+
+class Attack(NamedTuple):
+    """Attack ``target`` from ``source``. Not built yet (M2 step 4)."""
+
+    source: int
+    target: int
+
+
+class EndAttack(NamedTuple):
+    """Stop attacking this turn. Not built yet (M2 step 4)."""
+
+
+class MoveIn(NamedTuple):
+    """Move ``armies`` into a captured territory. Not built yet (M2 step 4)."""
+
+    armies: int
+
+
+class Fortify(NamedTuple):
+    """Move ``armies`` from ``source`` to ``target``. Not built yet (M2 step 5)."""
+
+    source: int
+    target: int
+    armies: int
+
+
+class SkipFortify(NamedTuple):
+    """End the turn without fortifying. Not built yet (M2 step 5)."""
+
+
+ACTION_TYPES = (TradeCards, SkipTrade, Place, Attack, EndAttack, MoveIn, Fortify, SkipFortify)
+
+
+def _same_type_eq(self, other):
+    return type(self) is type(other) and tuple.__eq__(self, other)
+
+
+def _same_type_ne(self, other):
+    return not _same_type_eq(self, other)
+
+
+def _same_type_hash(self):
+    return hash((type(self).__name__, tuple.__hash__(self)))
+
+
+for _cls in ACTION_TYPES:
+    _cls.__eq__ = _same_type_eq
+    _cls.__ne__ = _same_type_ne
+    _cls.__hash__ = _same_type_hash
+del _cls
+
+
+def legal_actions(state: GameState) -> list:
+    """The actions the current player may take now.
+
+    The list is kept short for speed: each card set appears once, with its
+    cards in the order held, and for placing only ``Place(t, 1)`` and
+    ``Place(t, all that are left)`` are listed for each territory. ``step()``
+    also accepts the same cards in another order, and any number of armies
+    from 1 to all that are left.
+    """
+    player = state.current_player
+    if state.phase == "trade":
+        hand = state.hands[player]
+        actions: list = [TradeCards(cards) for cards in valid_sets(hand)]
+        if len(hand) < MUST_TRADE_AT:
+            actions.append(SkipTrade())
+        return actions
+    if state.phase == "reinforce":
+        left = state.armies_to_place
+        actions = []
+        for t in np.flatnonzero(state.owners == player).tolist():
+            actions.append(Place(t, 1))
+            if left > 1:
+                actions.append(Place(t, left))
+        return actions
+    raise NotImplementedError(f"the {state.phase!r} phase isn't built yet")

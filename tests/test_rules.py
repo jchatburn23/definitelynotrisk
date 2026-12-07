@@ -19,7 +19,7 @@ def test_defaults_copy_the_apps_6_player_game():
     assert rules.starting_armies is None
     assert rules.neutral_player is False
     assert rules.defender_always_max is True
-    assert rules.max_turns == 500
+    assert rules.max_rounds == 200
 
 
 @pytest.mark.parametrize("n, armies", [(2, 40), (3, 35), (4, 30), (5, 25), (6, 20)])
@@ -52,7 +52,7 @@ def test_a_ruleset_cannot_be_changed():
         {"dice_mode": "loaded"},
         {"setup_mode": "manual"},
         {"wild_cards": -1},
-        {"max_turns": 0},
+        {"max_rounds": 0},
         {"num_players": 6, "starting_armies": 6},  # 7 territories each need 7
         {"num_players": 2, "starting_armies": 20},  # 21 territories each need 21
         {"num_players": 6, "neutral_player": True},

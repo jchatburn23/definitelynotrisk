@@ -136,7 +136,7 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
 
 - **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (7 each with 6 players, 21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
 - **Win:** the other player has no territories left.
-- **Turn limit:** stop at `max_turns` (default 500) and record a draw. Track how often this happens, because it can reveal bugs or bots that never attack.
+- **Round limit:** stop after `max_rounds` rounds (default 200) and record a draw. A round is one turn for every player still in the game. Track how often this happens, because it can reveal bugs or bots that never attack.
 
 ### 4.5 Exact dice odds for one roll (use these in tests)
 
@@ -326,14 +326,14 @@ These are the yardstick for everything that follows.
 | 30% | ~71 |
 | 35% | ~39 |
 
-- Track how often games hit `max_turns` (a draw), because it can reveal bugs or bots that never attack.
+- Track how often games hit `max_rounds` (a draw), because it can reveal bugs or bots that never attack.
 - 1v1 is only for quick tests: chance is 50%, and about 190 games show a 60% win rate.
 
 ## 8. Milestones
 
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
-- [ ] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_turns`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README.
+- [ ] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README.
 - [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
@@ -387,6 +387,9 @@ These are the yardstick for everything that follows.
   - Players are numbered 0 to n−1 (their seat). `turn_order` is a random order of those numbers. `GameState.turn` counts every player's turn, starting at 1.
   - Territories are dealt one at a time in turn order. With 4 or 5 players 42 doesn't split evenly, so the first two players get one extra territory (see section 11).
   - `neutral_player` is only allowed with 2 players, and `new_game` refuses it until it's built.
+  - **The draw limit counts rounds, not turns:** `max_turns` (500) is replaced by `max_rounds` (default 200). A round is one turn for every player still in the game. `GameState.turn` still counts every player's turn.
+  - **Trading comes before placing.** A turn starts in the trade phase if the player holds a valid set, otherwise in the reinforce phase. Holding 5 or more cards means trading until fewer than 5 are left. Trading can't happen in the middle of placing, which loses nothing, because a trade's value doesn't depend on where armies were placed.
+  - **The +2 territory bonus** goes on the first card, in the order the player gives the cards, whose territory they own. It's placed straight away, not added to the armies to place. `legal_actions` lists each set once, in the order the cards are held, but `step()` accepts any order.
 
 ## 11. Things for me to check
 
@@ -398,7 +401,7 @@ The one running list. Claude adds items here and ticks them off once I've answer
 - [ ] **How the AI and human players communicate:** moves only (no talking, like "no-press" Diplomacy), simple signals on the web page (offer or accept a truce, warn someone), or real chat through a language model (needs a server, so it would break the no-server rule).
 - [x] **Balanced Blitz and SMG's licence:** SMG has given permission (section 4.7).
 - [ ] **Keep SMG's permission in writing:** a short email or message from SMG saying the repo may use the Balanced Blitz method, saved somewhere safe, since the repo is public.
-- [ ] **What `max_turns` counts:** every player's turn (500 turns is about 83 rounds with 6 players) or full rounds (500 rounds is 3,000 turns with 6 players)? `GameState.turn` counts every player's turn. Needed for the draw rule, the next part of M2.
+- [x] **What the draw limit counts:** full rounds. `max_turns` is replaced by `max_rounds` (default 200), where a round is one turn for every player still in the game (section 4.4).
 - [x] **How we work:** in Claude Code inside VS Code (section 9). Connecting GitHub to Claude in claude.ai settings is optional.
 
 ### Things to check in the app
