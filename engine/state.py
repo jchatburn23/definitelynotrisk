@@ -28,7 +28,7 @@ from engine.rules import RuleSet
 PHASES = ("trade", "reinforce", "attack", "move_in", "fortify", "game_over")
 
 #: Bump this when the JSON layout changes, so old saved games are caught.
-JSON_VERSION = 3
+JSON_VERSION = 4
 
 
 @dataclass(slots=True, eq=False)
@@ -43,6 +43,9 @@ class GameState:
     - ``phase``: which part of the turn we're in, one of ``PHASES``.
     - ``turn``: the turn number, starting at 1. Every player's turn counts,
       so with 6 players turn 7 is the first player's second turn.
+    - ``round``: the round number, starting at 1. A round is one turn for
+      every player still in the game; a new one starts when play passes the
+      end of ``turn_order``.
     - ``armies_to_place``: armies the current player still has to place this
       turn: reinforcements plus card trades, minus what's been placed.
     - ``hands[p]``: the card ids player ``p`` holds (see cards.py).
@@ -64,6 +67,7 @@ class GameState:
     current_player: int
     phase: str
     turn: int
+    round: int
     armies_to_place: int
     hands: tuple[tuple[int, ...], ...]
     draw_pile: tuple[int, ...]
@@ -94,6 +98,7 @@ class GameState:
             current_player=self.current_player,
             phase=self.phase,
             turn=self.turn,
+            round=self.round,
             armies_to_place=self.armies_to_place,
             hands=self.hands,
             draw_pile=self.draw_pile,
@@ -129,6 +134,7 @@ class GameState:
             "current_player": int(self.current_player),
             "phase": self.phase,
             "turn": int(self.turn),
+            "round": int(self.round),
             "armies_to_place": int(self.armies_to_place),
             "hands": [[int(c) for c in hand] for hand in self.hands],
             "draw_pile": [int(c) for c in self.draw_pile],
@@ -162,6 +168,7 @@ class GameState:
             current_player=data["current_player"],
             phase=data["phase"],
             turn=data["turn"],
+            round=data["round"],
             armies_to_place=data["armies_to_place"],
             hands=tuple(tuple(hand) for hand in data["hands"]),
             draw_pile=tuple(data["draw_pile"]),

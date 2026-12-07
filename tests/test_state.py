@@ -92,6 +92,7 @@ def test_the_game_starts_at_the_first_players_reinforce_phase(n):
     assert state.current_player == state.turn_order[0]
     assert state.phase == "reinforce"
     assert state.turn == 1
+    assert state.round == 1
     assert state.armies_to_place == reinforcements(state, state.current_player)
     assert state.hands == ((),) * n
     assert state.sets_traded == 0
@@ -168,6 +169,7 @@ def mid_game_state():
     state.current_player = state.turn_order[2]
     state.phase = "attack"
     state.turn = 14
+    state.round = 3
     state.armies_to_place = 6
     state.hands = ((0, 13, 42), (), (5,), (), (7, 8, 9, 10), ())
     state.draw_pile = state.draw_pile[9:] + (1, 2)

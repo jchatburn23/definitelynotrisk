@@ -4,16 +4,17 @@ Written so far:
 
 - ``new_game(rules, rng) -> GameState``: random setup (section 4.4).
 - ``reinforcements(state, player)``: armies for the start of a turn (section 4.2).
-- ``step(state, action, rng) -> GameState``: trading, placing, attacking,
-  moving in, knocking players out and winning. It never changes the old
+- ``step(state, action, rng) -> GameState``: every part of a turn
+  (trading, placing, attacking, moving in, fortifying), knocking players
+  out, winning, and the draw at ``max_rounds``. It never changes the old
   state.
 - ``is_terminal(state)``, ``winner(state)`` and ``finishing_order(state)``.
+- ``play_game(rules, players, rng)``: plays a whole game with one player
+  object per seat.
 - ``legal_actions(state)`` is in actions.py.
 
-Still to come in M2:
+Still to come:
 
-- ``step()`` for fortifying and the end of a turn, and the draw at
-  ``max_rounds``
 - ``observation(state, player) -> numpy array``, for the learning code
 
 ``GameState.to_json()`` and ``GameState.from_json()`` in state.py handle the
@@ -33,9 +34,11 @@ from engine import battle
 from engine.actions import (
     Attack,
     EndAttack,
+    Fortify,
     IllegalActionError,
     MoveIn,
     Place,
+    SkipFortify,
     SkipTrade,
     TradeCards,
 )
@@ -56,6 +59,7 @@ from engine.map_classic import (
     CONTINENT_MASK,
     NUM_TERRITORIES,
     TERRITORY_NAMES,
+    connected_groups,
 )
 from engine.rules import RuleSet
 from engine.state import GameState
@@ -101,6 +105,7 @@ def new_game(rules: RuleSet, rng: np.random.Generator) -> GameState:
         current_player=turn_order[0],
         phase="reinforce",
         turn=1,
+        round=1,
         armies_to_place=0,
         hands=((),) * n,
         draw_pile=new_deck(rules, rng),
@@ -147,6 +152,7 @@ _ALLOWED = {
     "reinforce": "Place",
     "attack": "Attack or EndAttack",
     "move_in": "MoveIn",
+    "fortify": "Fortify or SkipFortify",
 }
 
 
@@ -174,10 +180,17 @@ def step(state: GameState, action, rng: np.random.Generator) -> GameState:
     elif phase == "move_in":
         if isinstance(action, MoveIn):
             return _move_in(state, action)
+    elif phase == "fortify":
+        if isinstance(action, Fortify):
+            return _fortify(state, action)
+        if isinstance(action, SkipFortify):
+            new = state.copy()
+            _end_turn(new)
+            return new
     elif phase == "game_over":
         raise IllegalActionError("the game is over")
     else:
-        raise NotImplementedError(f"the {phase!r} phase isn't built yet")
+        raise ValueError(f"unknown phase {phase!r}")
     raise IllegalActionError(
         f"{type(action).__name__} isn't allowed in the {phase} phase (allowed: {_ALLOWED[phase]})"
     )
@@ -373,6 +386,73 @@ def _end_attack(state: GameState) -> GameState:
     return new
 
 
+def _fortify(state: GameState, action: Fortify) -> GameState:
+    player = state.current_player
+    source = _territory(action.source, "the source")
+    target = _territory(action.target, "the target")
+    armies = _whole_number(action.armies, "the number of armies")
+    source_name, target_name = TERRITORY_NAMES[source], TERRITORY_NAMES[target]
+    for t, name in ((source, source_name), (target, target_name)):
+        if state.owners[t] != player:
+            raise IllegalActionError(
+                f"player {player} can't fortify with {name}: it belongs to player {int(state.owners[t])}"
+            )
+    if source == target:
+        raise IllegalActionError("a fortify needs two different territories")
+    if state.rules.fortify_mode == "adjacent":
+        if not ADJACENCY[source, target]:
+            raise IllegalActionError(f"{source_name} and {target_name} don't share a border (fortify_mode='adjacent')")
+    else:
+        groups = connected_groups(state.owners == player)
+        if groups[source] != groups[target]:
+            raise IllegalActionError(
+                f"{source_name} and {target_name} aren't joined by a chain of player {player}'s territories"
+            )
+    most = int(state.armies[source]) - 1
+    if not 1 <= armies <= most:
+        raise IllegalActionError(f"can move 1 to {most} armies from {source_name}, not {armies} (1 stays behind)")
+    new = state.copy()
+    new.armies[source] -= armies
+    new.armies[target] += armies
+    _end_turn(new)
+    return new
+
+
+def _end_turn(state: GameState) -> None:
+    """Finish the current player's turn. Changes ``state``: pass a fresh copy.
+
+    A player who captured a territory this turn draws the top card (at most
+    one a turn; none if the pile is empty). Play then passes to the next
+    player in turn order who is still in the game. Passing the end of the
+    turn order starts a new round; starting round ``max_rounds + 1`` ends
+    the game as a draw instead.
+    """
+    player = state.current_player
+    if state.captured_this_turn and state.draw_pile:
+        hands = list(state.hands)
+        hands[player] = hands[player] + state.draw_pile[:1]
+        state.hands = tuple(hands)
+        state.draw_pile = state.draw_pile[1:]
+
+    order = state.turn_order
+    i = order.index(player)
+    next_round = state.round
+    while True:
+        i += 1
+        if i == len(order):
+            i = 0
+            next_round += 1
+        if order[i] not in state.eliminated:
+            break
+    if next_round > state.rules.max_rounds:
+        state.phase = "game_over"  # a draw: nobody owns every territory
+        return
+    state.round = next_round
+    state.current_player = order[i]
+    state.turn += 1
+    _begin_turn(state)
+
+
 # --- The end of the game ------------------------------------------------------
 
 
@@ -382,18 +462,48 @@ def is_terminal(state: GameState) -> bool:
 
 
 def winner(state: GameState) -> int | None:
-    """The player who owns every territory, or None if nobody does yet."""
+    """The player who owns every territory, or None (the game is still on, or
+    it ended as a draw at ``max_rounds``)."""
     first = int(state.owners[0])
     return first if (state.owners == first).all() else None
 
 
-def finishing_order(state: GameState) -> list[int]:
-    """Players from first to last: the winner, then the others in reverse
-    order of being knocked out (the last one out came second).
+def is_draw(state: GameState) -> bool:
+    """True if the game ended at ``max_rounds`` with nobody owning everything."""
+    return is_terminal(state) and winner(state) is None
 
-    Only for won games so far; draws at ``max_rounds`` come in M2 step 5.
+
+def finishing_order(state: GameState) -> list[int]:
+    """Players from first to last, once the game is over (section 4.4).
+
+    Players still in come first: after a win that's just the winner; after a
+    draw they're ranked by territories, then armies, then seat number (most
+    first, lower seat first). The knocked-out players follow in reverse
+    order of being knocked out, so the last one out comes next.
     """
-    champion = winner(state)
-    if not is_terminal(state) or champion is None:
-        raise ValueError("the game hasn't been won")
-    return [champion, *reversed(state.eliminated)]
+    if not is_terminal(state):
+        raise ValueError("the game isn't over")
+    territories, armies = state.territory_counts(), state.army_counts()
+    still_in = [p for p in range(state.num_players) if p not in state.eliminated]
+    still_in.sort(key=lambda p: (-territories[p], -armies[p], p))
+    return still_in + list(reversed(state.eliminated))
+
+
+def play_game(rules: RuleSet, players, rng: np.random.Generator, max_moves: int = 1_000_000) -> tuple[GameState, int]:
+    """Play a whole game and return ``(final state, number of moves)``.
+
+    ``players[p]`` makes the decisions for seat ``p``: any object with a
+    ``choose_action(state)`` method, such as ``RandomBot``. All the game's own
+    randomness (setup and dice) comes from ``rng``; bots use their own.
+    ``max_moves`` is only a safety net against a bug that never ends a game.
+    """
+    if len(players) != rules.num_players:
+        raise ValueError(f"need {rules.num_players} players, got {len(players)}")
+    state = new_game(rules, rng)
+    moves = 0
+    while state.phase != "game_over":
+        state = step(state, players[state.current_player].choose_action(state), rng)
+        moves += 1
+        if moves >= max_moves:
+            raise RuntimeError(f"the game didn't end within {max_moves} moves")
+    return state, moves

@@ -119,7 +119,7 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
    - The engine supports both **single rolls** (for humans) and **blitz**: keep attacking until you capture the territory or fall to a stop limit. For blitz, use an exact, cached probability table of the final result, so a whole battle costs one random draw. That's much faster for training.
    - **Blitz dice mode** (`dice_mode`): `balanced` (**default**, the app's Balanced Blitz) or `true_random`. Balanced Blitz takes the exact true-random table of final results and reshapes it, so very unlikely results can't happen and likely ones become more likely. Single rolls always use true-random dice, as in the app. See section 4.6.
 4. **Fortify** (optional, once per turn). Move armies from one of your territories to another, leaving at least 1 behind. `fortify_mode` is either `adjacent` (classic rules) or `connected` (through a chain of your own territories). The default is `connected`, which is what the app uses (section 4.6).
-5. **Draw a card** if you captured at least one territory this turn. Maximum one card per turn.
+5. **Draw a card** if you captured at least one territory this turn. Maximum one card per turn, taken from the top of the draw pile (none if the pile is empty). Play then passes to the next player in turn order who is still in the game.
 
 ### 4.3 Cards
 
@@ -136,7 +136,8 @@ Each territory is followed by its neighbours. Borders work both ways, and the li
 
 - **Setup** (`setup_mode`): the default is `random`. The territories are dealt randomly (7 each with 6 players, 21 each in 1v1), and each player's starting armies are spread randomly across their own territories. `starting_armies` is configurable, with a default of 40 each in 1v1 until it's checked in the app. The classic board-game values are 40 / 35 / 30 / 25 / 20 for 2–6 players. Classic 2-player rules also add a **neutral** third army (`neutral_player`), but the app has none in 1v1, so it's off by default.
 - **Win:** one player owns all 42 territories, so every other player has been knocked out (the app's World Domination). The finishing order is the winner first, then the others in reverse order of being knocked out, so the last player knocked out comes second.
-- **Round limit:** stop after `max_rounds` rounds (default 200) and record a draw. A round is one turn for every player still in the game. Track how often this happens, because it can reveal bugs or bots that never attack.
+- **Round limit:** stop after `max_rounds` rounds (default 200) and record a draw. A round is one turn for every player still in the game: the game starts in round 1, and a new round starts each time play passes the end of the turn order. When round `max_rounds + 1` would start, the game ends as a draw instead (`winner()` is None). Track how often this happens, because it can reveal bugs or bots that never attack.
+- **Finishing order after a draw:** the players still in come first, ranked by territories, then armies, then seat number (most territories first; on a tie, most armies; then the lower seat number). The knocked-out players follow in reverse order of being knocked out, so the last one out comes next.
 
 ### 4.5 Exact dice odds for one roll (use these in tests)
 
@@ -235,6 +236,7 @@ risk-ai/
 │   ├── app.js
 │   └── map.json              ← territory label positions on the map image
 ├── scripts/build_web.py      ← copies engine/, bots/, models/ into web/py/
+├── scripts/random_games.py   ← plays 10,000 random games: bug hunt and games/sec
 ├── models/                   ← small final models to ship (e.g. weights JSON)
 ├── assets/private/           ← app screenshots (Git ignores this; never public)
 └── runs/                     ← training outputs, checkpoints, logs (Git ignores this)
@@ -333,7 +335,7 @@ These are the yardstick for everything that follows.
 
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
-- [ ] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README.
+- [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
 - [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
@@ -394,7 +396,11 @@ These are the yardstick for everything that follows.
   - **A captured territory holds 0 armies until the move-in.** `GameState.pending_move_in` holds (source, target, fewest armies to move). `legal_actions` offers the fewest, half the source's armies and all but one.
   - **Taking the last territory ends the game at once.** The fewest armies move in automatically, so the final board has no empty territory and nobody has to make a pointless move-in.
   - **Forced trades after a knockout** reuse the start-of-turn flow: trade, then reinforce, then back to attack. As at the start of a turn, once the player holds fewer than 5 cards, trading any remaining set is optional.
-  - `finishing_order` is only defined for won games until draws at `max_rounds` exist (M2 step 5). `defender_always_max = False` (the defender choosing its dice) isn't built.
+  - `defender_always_max = False` (the defender choosing its dice) isn't built.
+  - **Fortify ends the turn**, so there's at most one a turn. "Connected" is checked with `connected_groups()` in `engine/map_classic.py`, which labels each chain of a player's own territories. `legal_actions` offers all but one for each reachable (source, target) pair.
+  - **Rounds and draws:** `GameState.round` starts at 1 and goes up when play passes the end of `turn_order`, even if the first player in it is out. The game is a draw when round `max_rounds + 1` would start. See section 4.4 for the finishing order.
+  - **Bots** are objects with `choose_action(state)`. `play_game(rules, players, rng)` in `engine/game.py` plays a whole game. In `scripts/random_games.py`, game `i` uses `default_rng(i)` for the engine (setup and dice) and `SeedSequence(i).spawn(6)` for the six bots, so any game can be replayed from its number.
+  - **M2 is done.** 10,000 random 6-player games ran with no errors, and 1.1% were draws at 200 rounds. Speed is 20 games/s on one core and 137 games/s on all 10 cores (random bots, so real bots will be slower).
 
 ## 11. Things for me to check
 

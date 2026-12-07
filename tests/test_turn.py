@@ -385,17 +385,17 @@ def test_actions_from_the_wrong_phase_are_rejected():
             step(placing, action, RNG)
 
 
-def test_phases_not_built_yet_say_so():
+def test_a_whole_turn_without_attacking_passes_play_on():
     state = turn_start(())
-    t = int(np.flatnonzero(state.owners == state.current_player)[0])
-    state = step(state, Place(t, state.armies_to_place), RNG)
+    player = state.current_player
+    t = int(np.flatnonzero(state.owners == player)[0])
+    state = checked_step(state, Place(t, state.armies_to_place))
     assert state.phase == "attack"
-    state = step(state, EndAttack(), RNG)
+    state = checked_step(state, EndAttack())
     assert state.phase == "fortify"
-    with pytest.raises(NotImplementedError):
-        legal_actions(state)
-    with pytest.raises(NotImplementedError):
-        step(state, SkipFortify(), RNG)
+    state = checked_step(state, SkipFortify())
+    assert state.current_player == state.turn_order[1] != player
+    assert state.turn == 2
 
 
 # --- legal_actions ----------------------------------------------------------

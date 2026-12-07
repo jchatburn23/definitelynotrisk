@@ -10,8 +10,8 @@ trade              ``TradeCards(cards)``, or ``SkipTrade()`` unless forced
 reinforce          ``Place(territory, armies)``
 attack             ``Attack(source, target, ...)`` or ``EndAttack()``
 move_in            ``MoveIn(armies)``
-fortify            ``Fortify(source, target, armies)`` or ``SkipFortify()``
-                   (M2 step 5)
+fortify            ``Fortify(source, target, armies)`` or ``SkipFortify()``;
+                   either one ends the turn
 game_over          nothing
 =================  ==========================================================
 
@@ -30,7 +30,7 @@ from typing import NamedTuple
 import numpy as np
 
 from engine.cards import MUST_TRADE_AT, valid_sets
-from engine.map_classic import NEIGHBOURS
+from engine.map_classic import NEIGHBOURS, connected_groups
 from engine.state import GameState
 
 
@@ -89,7 +89,11 @@ class MoveIn(NamedTuple):
 
 
 class Fortify(NamedTuple):
-    """Move ``armies`` from ``source`` to ``target``. Not built yet (M2 step 5)."""
+    """Move ``armies`` from ``source`` to ``target``, both your own, leaving at
+    least 1 behind. With ``fortify_mode="connected"`` the target must join the
+    source through your own territories; with ``"adjacent"`` it must border
+    it. Ends the turn.
+    """
 
     source: int
     target: int
@@ -97,7 +101,7 @@ class Fortify(NamedTuple):
 
 
 class SkipFortify(NamedTuple):
-    """End the turn without fortifying. Not built yet (M2 step 5)."""
+    """End the turn without fortifying."""
 
 
 ACTION_TYPES = (TradeCards, SkipTrade, Place, Attack, EndAttack, MoveIn, Fortify, SkipFortify)
@@ -129,10 +133,10 @@ def legal_actions(state: GameState) -> list:
     cards in the order held; for placing only ``Place(t, 1)`` and
     ``Place(t, all that are left)`` are listed for each territory; each
     attack is listed as a full blitz and as one single roll with the most
-    dice; and a move-in offers the fewest, about half and all but one.
-    ``step()`` also accepts the same cards in another order, any number of
-    armies from 1 to all that are left, any valid ``commit`` or ``dice``,
-    and any move-in amount in range.
+    dice; a move-in offers the fewest, about half and all but one; and
+    each fortify moves all but one. ``step()`` also accepts the same cards
+    in another order, any number of armies from 1 to all that are left, any
+    valid ``commit`` or ``dice``, and any move-in or fortify amount in range.
     """
     player = state.current_player
     if state.phase == "trade":
@@ -162,9 +166,34 @@ def legal_actions(state: GameState) -> list:
         return actions
     if state.phase == "move_in":
         return [MoveIn(k) for k in move_in_choices(state)]
+    if state.phase == "fortify":
+        actions = [Fortify(source, target, spare) for source, target, spare in fortify_moves(state)]
+        actions.append(SkipFortify())
+        return actions
     if state.phase == "game_over":
         return []
-    raise NotImplementedError(f"the {state.phase!r} phase isn't built yet")
+    raise ValueError(f"unknown phase {state.phase!r}")
+
+
+def fortify_moves(state: GameState) -> list[tuple[int, int, int]]:
+    """Every (source, target, all but one of source's armies) the current
+    player may fortify along, following ``rules.fortify_mode``."""
+    mine = state.owners == state.current_player
+    sources = np.flatnonzero(mine & (state.armies >= 2)).tolist()
+    moves = []
+    if state.rules.fortify_mode == "adjacent":
+        for source in sources:
+            spare = int(state.armies[source]) - 1
+            moves += [(source, t, spare) for t in NEIGHBOURS[source] if mine[t]]
+        return moves
+    groups = connected_groups(mine)
+    members: dict[int, list[int]] = {}
+    for t in np.flatnonzero(mine).tolist():
+        members.setdefault(int(groups[t]), []).append(t)
+    for source in sources:
+        spare = int(state.armies[source]) - 1
+        moves += [(source, t, spare) for t in members[int(groups[source])] if t != source]
+    return moves
 
 
 def move_in_choices(state: GameState) -> list[int]:

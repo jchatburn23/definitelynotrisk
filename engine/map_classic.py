@@ -272,3 +272,30 @@ def territory_index(territory: str | int) -> int:
 def is_border(a: str | int, b: str | int) -> bool:
     """Return True if territories ``a`` and ``b`` (ids or indices) share a border."""
     return bool(ADJACENCY[territory_index(a), territory_index(b)])
+
+
+def connected_groups(mask: np.ndarray) -> np.ndarray:
+    """Label the groups of territories in ``mask`` that join up through each other.
+
+    ``mask[t]`` is True for the territories to consider, for example one
+    player's territories. Returns an array with, for each territory, the
+    number of its group (0, 1, 2, ...), or -1 if it isn't in ``mask``. Two
+    territories have the same number when there's a chain of bordering
+    territories, all in ``mask``, from one to the other.
+    """
+    inside = mask.tolist()
+    labels = [-1] * NUM_TERRITORIES
+    group = 0
+    for start in range(NUM_TERRITORIES):
+        if not inside[start] or labels[start] >= 0:
+            continue
+        labels[start] = group
+        stack = [start]
+        while stack:
+            t = stack.pop()
+            for n in NEIGHBOURS[t]:
+                if inside[n] and labels[n] < 0:
+                    labels[n] = group
+                    stack.append(n)
+        group += 1
+    return np.array(labels, dtype=np.int64)
