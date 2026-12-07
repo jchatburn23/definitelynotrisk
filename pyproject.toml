@@ -1,0 +1,5 @@
+# Settings for tools. Not a package to install: run everything from this folder.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

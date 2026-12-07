@@ -1,0 +1,12 @@
+# The `risk` conda environment. Packages come from conda-forge only, which is
+# free for everyone (Anaconda's own default channel has licence terms for
+# large organisations). Create it with:
+#   conda env create -f environment.yml
+name: risk
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - numpy
+  - pytest

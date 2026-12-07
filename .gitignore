@@ -1,0 +1,26 @@
+# Private app screenshots: never public (CLAUDE.md ground rule 8)
+assets/private/
+
+# Training outputs, checkpoints and logs
+runs/
+
+# Copy of the Python code that scripts/build_web.py makes for the web page
+web/py/
+
+# Large model files, except the small final models we ship in models/
+*.pt
+*.npz
+!models/**/*.pt
+!models/**/*.npz
+
+# Python, pytest and Jupyter leftovers
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Personal editor settings
+.vscode/
+
+# macOS
+.DS_Store
