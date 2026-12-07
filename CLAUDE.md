@@ -228,7 +228,7 @@ risk-ai/
 │   └── game.py               ← new_game(rules, rng), step(state, action, rng)
 ├── bots/                     ← random, greedy, heuristic (evolved), neural
 ├── training/                 ← evolution and RL scripts (any library)
-├── eval/                     ← tournaments, win rates with confidence intervals
+├── eval/                     ← tournament.py: one bot v five, win rates with confidence intervals
 ├── tests/
 ├── web/                      ← static site: HTML, CSS, JS and Pyodide
 │   ├── index.html            ← the game
@@ -345,7 +345,7 @@ These are the yardstick for everything that follows.
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
 - [x] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python. Step 2 done 2026-12-07: the calibration page, the local server, and a replay of a random game on the map. Calibration done 2026-12-07. Step 3 done 2026-12-07: the page plays a whole game, me against five `RandomBot`s, with a game log to download and `scripts/replay_log.py` to replay it; checked in headless Chrome by clicking through whole games. **Done 2026-12-07:** I played a full game in the browser and its log replayed fine. Wrap-up: the page always shows my hand, with each card's territory and symbol, the sets I could trade and what each pays.
-- [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
+- [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions. Step 1 done 2026-12-07: `bots/greedy_bot.py` and `eval/tournament.py`. Over 6,000 games each, GreedyBot v 5 RandomBots wins 92.2% (95% CI 91.5–92.9%); both mirror matches land on chance (16.2% and 16.1%); RandomBot v 5 GreedyBots wins 0. Results table and speed in the README. Still to do: the personality bots.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
 - [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots. Nice to have: animations and polish.
 - [ ] **M7 Next AI stage** (B or D, still to choose) beats the evolved bot by a statistically significant margin.
@@ -429,6 +429,16 @@ These are the yardstick for everything that follows.
   - **Bots move one move at a time** with an adjustable delay (Bot speed, 0 to 1,000 ms, default 150). "Let a bot play my seat" hands my seat to its RandomBot (`autoplay_action()`). After I'm knocked out, "Finish the game now" plays the bots with no delay.
   - **M3 is done.** I played a full game against five `RandomBot`s and its log replayed fine.
   - **The page always shows my hand:** every card's territory and symbol, a green +2 on cards whose territory I own, every valid set I hold with what it would pay now (`hand_sets` in the view, on every turn, bots' turns included), and a key to the set values. What a set pays comes from `trade_value(state, player, cards)` in `engine/game.py`, which `step()` also uses for every trade, so the page and the engine can't disagree.
+  - **`GreedyBot(rng)`** (`bots/greedy_bot.py`, M4 step 1) follows fixed rules. Where my brief left room, these choices were made:
+    - **Target continent:** chosen only among continents it can attack into. If several tie, it keeps its previous target when that's one of them, so the target doesn't flip from move to move.
+    - **Under pressure:** an adjacent enemy stack has at least a 50% blitz chance of taking a border territory of a continent it owns.
+    - **Best placed to attack:** the most armies compared with the weakest enemy territory it borders in the target continent.
+    - **Attack preferences,** in order: a knockout (more of the loser's cards is better), then the target continent, then the fewest defenders, then the best win chance.
+    - **Most threatened border:** enemy armies next to it minus its own.
+
+    Every move it makes is one `legal_actions` lists, and only ties use the rng.
+  - **Tournaments (`eval/tournament.py`) are one bot against five copies of another.** For each seed the candidate plays from all six seats. Game (seed, seat) uses `default_rng(seed)` for the engine, so all six share the deal and turn order, and child `6 × seat + p` of `SeedSequence(seed).spawn(36)` for the bot in seat `p`. Nothing depends on which bots play. With a RandomBot candidate in seat 0 against RandomBots, it's exactly game `seed` of `random_games.py`. Win rates use the Wilson score interval; average finishing position uses the mean ± 1.96 standard errors. Results go to `runs/tournament-<name>.json`, with every game.
+  - **Baseline results** (seeds 0–999, 6,000 games each): GreedyBot v 5 RandomBots 92.2% (91.5–92.9%); RandomBot v 5 RandomBots 16.2%; GreedyBot v 5 GreedyBots 16.1%; RandomBot v 5 GreedyBots 0%. Among GreedyBots the first player wins 19.0% (16.7–21.5%), a small first-mover edge. GreedyBots play 81 games/s on one core and 498 on all 10 cores, because their games last only 18 rounds.
   - **`check_browser.py` now plays a whole game by clicking:** in `?check=1` mode a RandomBot chooses each of my moves and the page makes it by clicking the highlighted markers and buttons and setting the sliders. Each click must make exactly that move. If a RandomBot makes every move for my seat, the game must be exactly game `seed` of `random_games.py`, with the same log (compared by SHA-256), and the log must replay exactly. Checked for deals 0, 1 and 7.
 
 ## 11. Things for me to check

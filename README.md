@@ -15,7 +15,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`, with 713 tests.
+players (6-player free-for-all by default) in `engine/`, with 768 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -23,6 +23,9 @@ M3, playing in the browser, is done. The engine runs in a web page through
 Python (below), and you can play a whole game on the map against five AI bots
 (random bots for now). See [`CLAUDE.md` section 8](CLAUDE.md#8-milestones)
 for all the milestones.
+
+M4, baselines and evaluation, is under way: `GreedyBot` and a tournament
+script are done (results below).
 
 ## Running it
 
@@ -33,6 +36,7 @@ conda env create -f environment.yml   # one-off: creates the `risk` environment
 conda activate risk
 python -m pytest                      # runs all the tests
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
+python eval/tournament.py --candidate greedy --field random --seeds 1000   # one bot v five, 6,000 games
 ```
 
 To play in your browser, start the local server:
@@ -115,6 +119,40 @@ Players are numbered by seat, 0 to 5. Deals 7 (player 3 wins; 3, 1, 0, 5, 4,
 2, with your seat knocked out third) and 1 matched too, as did every game in
 the 20-game speed test below.
 
+## Bots and results
+
+Two baseline bots so far, both in `bots/`:
+
+- **`RandomBot`** picks a random legal move.
+- **`GreedyBot`** follows a few fixed rules. It trades whenever it can,
+  choosing the set that pays most. It picks a target continent (the one it
+  owns most of) and puts all its armies on one territory: the best placed to
+  attack it, or a threatened border of a continent it owns. It blitzes while
+  the Balanced Blitz win chance is at least 70%, and takes one easier capture
+  (60%) to earn a card. It prefers knocking players out, its target
+  continent and weakly held territories. Finally it fortifies its biggest
+  interior stack to its most threatened border.
+
+`eval/tournament.py` plays **one bot against five copies of another**. For
+every seed the bot plays six games, one from each seat, all from the same
+deal, so the luck of the deal and of the turn order evens out. Every bot
+meets the same deals. Chance in 6-player FFA is a 16.7% win rate and an
+average finishing position of 3.5 (1 is first, 6 last). Seeds 0 to 999, so
+6,000 games each:
+
+| One bot v five | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
+|---|---|---|---|---|---|
+| RandomBot v 5 RandomBots | 975 | 16.2% (15.3% to 17.2%) | 65 (1.1%) | 3.48 (3.44 to 3.53) | 97.1 |
+| GreedyBot v 5 RandomBots | 5,532 | **92.2%** (91.5% to 92.9%) | 3 (0.1%) | **1.23** (1.21 to 1.25) | 20.0 |
+| GreedyBot v 5 GreedyBots | 965 | 16.1% (15.2% to 17.0%) | 0 | 3.50 (3.46 to 3.55) | 18.0 |
+| RandomBot v 5 GreedyBots | 0 | **0.0%** (0.0% to 0.06%) | 0 | **5.30** (5.27 to 5.33) | 16.8 |
+
+The two mirror matches land on chance, as they should. GreedyBot beats random
+play almost every time, and a RandomBot never won a game among GreedyBots.
+Among GreedyBots, playing first helps a little: the bot that moved first won
+19.0% of its games (95% CI 16.7% to 21.5%). Win rates use the Wilson score
+interval; finishing positions use the mean ± 1.96 standard errors.
+
 ## How it's organised
 
 | Folder | What's in it |
@@ -141,6 +179,18 @@ Blitz, a draw after 200 rounds), measured with `scripts/random_games.py` over
 
 An average game lasts 97 rounds and about 3,200 moves, so one core runs about
 64,000 moves a second. Random bots choose instantly; smarter bots will be slower.
+
+Six `GreedyBot`s, measured with `eval/tournament.py` (600 games on one core,
+6,000 on all cores):
+
+| | Games per second |
+|---|---|
+| One core | 81 |
+| All 10 cores | 498 |
+
+GreedyBot games are much shorter, 18 rounds and about 840 moves, because the
+bots attack. So GreedyBot plays about 68,000 moves a second on one core, about
+the same as random bots.
 
 In the browser, the same Python runs at about half that speed. Both sides
 played the same 20 games (seeds 0 to 19, 58,356 moves), timed with
