@@ -233,10 +233,14 @@ risk-ai/
 ├── web/                      ← static site: HTML, CSS, JS and Pyodide
 │   ├── index.html            ← the game
 │   ├── calibrate.html        ← click each territory to record its position
-│   ├── app.js
-│   └── map.json              ← territory label positions on the map image
+│   ├── app.js                ← loads Pyodide and shows what bridge.py returns
+│   ├── bridge.py             ← the page's own Python: drives engine and bots, returns JSON
+│   ├── map.json              ← territory label positions on the map image
+│   └── py/                   ← made by build_web.py, with manifest.json (Git ignores it)
 ├── scripts/build_web.py      ← copies engine/, bots/, models/ into web/py/
 ├── scripts/random_games.py   ← plays 10,000 random games: bug hunt and games/sec
+├── scripts/seed_result.py    ← one game's winner and finishing order, to compare with the page
+├── scripts/check_browser.py  ← plays the page in headless Chrome and compares it with Python
 ├── models/                   ← small final models to ship (e.g. weights JSON)
 ├── assets/private/           ← app screenshots (Git ignores this; never public)
 └── runs/                     ← training outputs, checkpoints, logs (Git ignores this)
@@ -261,7 +265,7 @@ risk-ai/
 
 ### 5.2 Web page
 
-- **A static site with no server.** `web/index.html` loads Pyodide from a CDN, loads the Python files from `web/py/`, and calls the engine and bots from JavaScript.
+- **A static site with no server.** `web/index.html` loads Pyodide from a CDN (jsDelivr, pinned to one version), loads the Python files listed in `web/py/manifest.json` plus `web/bridge.py`, and calls the engine and bots through `bridge.py`, which returns plain JSON.
 - **The map:** a background image with a clickable marker on each territory showing its owner's colour and army count, positioned from `map.json`. Dashed lines show the sea links.
 - **Calibration tool:** `web/calibrate.html` shows the map image and asks me to click each territory in order, then saves `map.json`. This is how the board lines up with a screenshot.
 - **Map images:**
@@ -336,7 +340,7 @@ These are the yardstick for everything that follows.
 - [x] **M0 Setup:** `~/Code/risk-ai`, the conda env `risk`, `git init`, this file as `CLAUDE.md`, `.gitignore`, and published to GitHub from VS Code (Source Control → Publish to GitHub). Repo: https://github.com/jchatburn23/definitelynotrisk
 - [x] **M1 Map:** `engine/map_classic.py` and `tests/test_map.py` pass.
 - [x] **M2 Rules:** the full rules for 2–6 players (6-player FFA by default) with tests: setup, reinforcements, dice (single rolls, true-random and balanced blitz, section 4.7), cards including elimination (take the loser's cards, forced trades), connected fortify, winning, and a draw at `max_rounds`. 10,000 random 6-player games finish with no errors, and games/sec is recorded in the README. Done 2026-12-07: 413 tests, 10,000 games with 0 errors (1.1% draws), 20 games/s on one core and 137 on all 10.
-- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s.
+- [ ] **M3 Play locally:** the web page works locally on the private screenshot map (calibration done). I can play a full 6-player game against five `RandomBot`s. Step 1 done 2026-12-07: the engine runs in the page through Pyodide and gives the same games as Python.
 - [ ] **M4 Baselines and evaluation:** `GreedyBot` and the personality bots, plus a 6-player tournament script that reports win rates with confidence intervals and average finishing positions.
 - [ ] **M5 Social bot + evolution:** `HeuristicBot` with threat, greed, relationship and memory features, evolutionary training, a progress chart and saved champion weights.
 - [ ] **M6 Public demo:** GitHub Pages with original map art: me against five evolved bots.
@@ -349,6 +353,7 @@ These are the yardstick for everything that follows.
 - **Where the work happens:** code is written in **Claude Code inside VS Code** on my Mac, which edits the files, runs the tests and makes the commits there. The claude.ai project is for planning, research and decisions.
 - In the **chat project** (not Claude Code), give me **copy-paste prompts for Claude Code** and exact terminal commands, and explain in plain English what they do.
 - In **Claude Code**, run `pytest` after each change, and fix failures before saying something works.
+- **Check the web page in a real browser** before saying it works: `python scripts/check_browser.py` runs it in headless Google Chrome and compares it with Python.
 - **Save the test output for the chat project:** run the tests as `conda run -n risk python -m pytest 2>&1 | tee runs/pytest-latest.txt`, so Claude in the claude.ai project can read the result. (`runs/` is git-ignored.)
 - **The chat project can read `~/Code/risk-ai` directly** through the Claude desktop app, while the app is open and online on my Mac. Folder access is given per chat, so a new chat asks for it again. It can read files, test output and git history, and clone the public repo to run the tests itself.
 - **Run every Python command in the `risk` environment.** Claude Code's shell doesn't use the interpreter picked in VS Code, so run tests as `conda run -n risk python -m pytest` (if `conda` isn't found, use `/opt/anaconda3/bin/conda`, or call `/opt/anaconda3/envs/risk/bin/python` directly). Install packages only into `risk`, with `-c conda-forge --override-channels`, and only after asking.
@@ -401,6 +406,11 @@ These are the yardstick for everything that follows.
   - **Rounds and draws:** `GameState.round` starts at 1 and goes up when play passes the end of `turn_order`, even if the first player in it is out. The game is a draw when round `max_rounds + 1` would start. See section 4.4 for the finishing order.
   - **Bots** are objects with `choose_action(state)`. `play_game(rules, players, rng)` in `engine/game.py` plays a whole game. In `scripts/random_games.py`, game `i` uses `default_rng(i)` for the engine (setup and dice) and `SeedSequence(i).spawn(6)` for the six bots, so any game can be replayed from its number.
   - **M2 is done.** 10,000 random 6-player games ran with no errors, and 1.1% were draws at 200 rounds. Speed is 20 games/s on one core and 137 games/s on all 10 cores (random bots, so real bots will be slower).
+  - **Pyodide is pinned to 314.0.8** (Python 3.14.2, numpy 2.4.6), loaded from jsDelivr. Pyodide now numbers its versions after Python (314 = Python 3.14). Change the version only on purpose, in `web/app.js`, and rerun `scripts/check_browser.py`.
+  - **What `build_web.py` copies:** every file in `engine/` and `bots/` except caches and hidden files, and only model files (`.json`, `.npz`) from `models/`. It stops with an error, rather than skip quietly, on anything in or linking into `assets/private/` or `runs/`, or outside the project. `web/py/` is rebuilt from scratch each time, and `web/py/manifest.json` lists the files for the page.
+  - **`web/bridge.py` is the page's own Python.** It holds the game, asks the bots for moves and hands JavaScript plain JSON. Every move goes through `engine.game.step`, so `app.js` never decides a rule. `bots.random_bot.random_bots(seed, n)` seeds the bots, so `random_games.py`, `seed_result.py` and the page all play the same game for a seed.
+  - **The browser gives the same games as Python.** Checked on 2026-12-07 in headless Chrome for game 0 (player 0 wins; finishing order 0, 5, 2, 3, 4, 1), game 7, and all of games 0–19. The browser runs at about 30,500 moves/s, half the Mac's 62,000 (README).
+  - `scripts/check_browser.py` drives headless Google Chrome with no extra packages: the page logs its result to the browser console as `RESULT_JSON …`, and the script reads Chrome's log.
 
 ## 11. Things for me to check
 

@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT))  # so `engine` and `bots` import from the project 
 
 import numpy as np  # noqa: E402
 
-from bots.random_bot import RandomBot  # noqa: E402
+from bots.random_bot import random_bots  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.map_classic import NUM_TERRITORIES  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
@@ -64,8 +64,7 @@ def play_one(seed: int) -> dict:
     """Play and check game number ``seed``. Never raises: errors are returned."""
     start = time.perf_counter()
     try:
-        bots = [RandomBot(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(RULES.num_players)]
-        state, moves = play_game(RULES, bots, np.random.default_rng(seed))
+        state, moves = play_game(RULES, random_bots(seed, RULES.num_players), np.random.default_rng(seed))
         check_finished_game(state)
         return {
             "seed": seed,

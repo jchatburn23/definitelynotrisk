@@ -1,16 +1,109 @@
 <!DOCTYPE html>
 <!--
-  The game page (milestone M3). It will load Pyodide from a CDN, load the
-  engine and bots from web/py/, draw the board over the map image using
-  map.json, and send the player's actions to the engine. It never implements
-  game rules itself (CLAUDE.md ground rule 1).
+  The game page (milestone M3). Step 1: it loads Pyodide from a CDN, loads the
+  engine and bots from web/py/ (made by scripts/build_web.py), and plays one
+  6-player game of RandomBots, round by round. It never implements game rules
+  itself (CLAUDE.md ground rule 1): app.js only shows what web/bridge.py says.
+
+  Run it locally from the project folder:
+      python scripts/build_web.py
+      cd web && python -m http.server 8000
+  then open http://localhost:8000 (add ?seed=7 for another game).
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Strategy game (coming soon)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strategy game: the engine in your browser</title>
+  <style>
+    :root {
+      --ink: #1d232b;
+      --muted: #5d6773;
+      --line: #dde2e8;
+      --panel: #f5f7f9;
+      --accent: #2e6bd6;
+      --error: #b42318;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--ink);
+      line-height: 1.45;
+    }
+    body { margin: 0 auto; max-width: 860px; padding: 24px 20px 48px; }
+    h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+    p { margin: 6px 0; }
+    .lede { color: var(--muted); margin-bottom: 18px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .controls input { width: 7em; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    button { font: inherit; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 6px;
+             background: var(--accent); color: #fff; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    #status { margin: 14px 0; padding: 10px 14px; background: var(--panel); border-radius: 8px; }
+    #status.error { background: #fdecea; color: var(--error); }
+    .panel { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
+    .panel[hidden] { display: none; }
+    .big { font-size: 1.15rem; font-weight: 600; }
+    .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px;
+              margin-right: 5px; vertical-align: -0.05em; }
+    ol.order { margin: 6px 0 0; padding-left: 1.6em; }
+    .table-box { max-height: 420px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+    th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+    th { position: sticky; top: 0; background: var(--panel); font-weight: 600; }
+    td.out { color: #b6bdc6; }
+    tr.last td { font-weight: 600; background: #eef4ff; }
+    .muted { color: var(--muted); font-size: 0.92em; }
+    pre { white-space: pre-wrap; word-break: break-all; background: var(--panel); padding: 10px; border-radius: 6px; }
+  </style>
 </head>
 <body>
-  <p>The game page arrives in milestone M3.</p>
+  <h1>The engine in your browser</h1>
+  <p class="lede">
+    Six random bots play one game of a Risk-style strategy game on the classic
+    42-territory map. Every move comes from the project's Python engine, running
+    in this page through <a href="https://pyodide.org">Pyodide</a>. The same seed
+    gives the same game as Python on a computer.
+  </p>
+
+  <div class="controls">
+    <label for="seed">Seed</label>
+    <input id="seed" type="number" min="0" step="1" value="0">
+    <button id="play" disabled>Play</button>
+    <button id="speed" class="secondary" disabled>Run speed test</button>
+  </div>
+
+  <div id="status" role="status">Starting…</div>
+
+  <section id="result" class="panel" hidden>
+    <p id="headline" class="big"></p>
+    <p id="length" class="muted"></p>
+    <p>Finishing order:</p>
+    <ol id="order" class="order"></ol>
+    <p class="muted">
+      Check it against Python: <code id="check-cmd">python scripts/seed_result.py 0</code>
+    </p>
+  </section>
+
+  <h2>Speed</h2>
+  <div id="speed-result" class="panel"><span class="muted">Runs after the first game.</span></div>
+
+  <h2>Rounds</h2>
+  <p class="muted">Territories each player holds at the end of every round. Players are numbered by seat, 0 to 5.</p>
+  <div class="table-box" id="table-box">
+    <table>
+      <thead><tr id="table-head"><th>Round</th><th>Players left</th></tr></thead>
+      <tbody id="rounds"></tbody>
+    </table>
+  </div>
+
+  <h2>Details</h2>
+  <p id="versions" class="muted">Loading…</p>
+  <details>
+    <summary class="muted">Result as JSON (the same form as <code>python scripts/seed_result.py --json</code>)</summary>
+    <pre id="result-json"></pre>
+  </details>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>
