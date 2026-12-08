@@ -1,6 +1,7 @@
 // Page logic for index.html (milestone M3): you against five AI bots
-// (RandomBots, or GreedyBots or HeuristicBots from the Bots menu,
-// ?bots=greedy or ?bots=heuristic).
+// (RandomBots, or GreedyBots, HeuristicBots or mixed personalities from the
+// Bots menu, ?bots=greedy, ?bots=heuristic or ?bots=mixed). With mixed
+// personalities each bot is labelled with its own, like "Bot 2 (Turtle)".
 //
 // For people playing there are also animations (losses floating up, capture
 // flashes, knockout banners; the Animations box turns them off), a player
@@ -125,7 +126,14 @@ function swatch(seat) {
 // A player's colour and name, with an AI badge on every bot (ground rule 7).
 function playerTag(seat) {
   const p = view.players[seat];
-  return el("span", {}, swatch(seat), p.name, p.ai ? el("span", { class: "ai-badge", title: `An AI bot (${view.bots.name})` }, "AI") : null);
+  return el("span", {}, swatch(seat), p.name, p.ai ? el("span", { class: "ai-badge", title: `An AI bot (${p.bot})` }, "AI") : null);
+}
+
+// A bot's name in plain text, saying it's an AI: "Bot 3 (AI)" or
+// "Bot 2 (Turtle, AI)".
+function aiName(seat) {
+  const p = view.players[seat];
+  return p.style ? `${p.short} (${p.style}, AI)` : `${p.name} (AI)`;
 }
 
 function showNotice(...content) {
@@ -275,7 +283,7 @@ function renderTooltip() {
     strong(tname(t)),
     el("span", { class: "sub" }, ` · ${territories[t].continent}`),
     el("br"),
-    `${owner.ai ? `${owner.name} (AI)` : "You"} · ${plural(armies, "army", "armies")}`
+    `${owner.ai ? aiName(view.owners[t]) : "You"} · ${plural(armies, "army", "armies")}`
   );
   tip.style.left = markers[t].style.left;
   tip.style.top = markers[t].style.top;
@@ -419,7 +427,7 @@ function renderOutlines() {
     }
     const tag = group.querySelector(".label");
     const text = tag.querySelector("text");
-    text.textContent = `+${c.bonus} ${view.players[c.owner].name}`;
+    text.textContent = `+${c.bonus} ${view.players[c.owner].short}`;
     text.setAttribute("fill", TEXT_COLOURS[colourIndex(c.owner)]);
     const width = text.getComputedTextLength?.() || text.textContent.length * 0.6 * Number(text.getAttribute("font-size"));
     const pad = 0.5 * Number(text.getAttribute("font-size"));
@@ -445,7 +453,7 @@ function render() {
 function renderStatus() {
   if (view.over) {
     const w = view.result.winner;
-    setStatus(w === null ? "Game over: a draw" : w === humanSeat ? "Game over: you win!" : `Game over: ${view.players[w].name} (AI) wins`);
+    setStatus(w === null ? "Game over: a draw" : w === humanSeat ? "Game over: you win!" : `Game over: ${aiName(w)} wins`);
     return;
   }
   if (view.your_turn) {
@@ -460,7 +468,7 @@ function renderStatus() {
     return;
   }
   const me = view.players[humanSeat];
-  const who = `${view.players[view.current_player].name} (AI)`;
+  const who = aiName(view.current_player);
   setStatus(`Round ${view.round} · ${who} is playing…${me.out ? " You're out." : ""}`);
 }
 
@@ -493,7 +501,7 @@ function renderAction() {
     fortify: fortifyPanel,
   }[view.phase](!canAct());
   if (autoplayOn()) {
-    parts.unshift(el("p", { class: "muted" }, `A ${view.bots.name} is playing your seat. Untick “Let a bot play my seat” to take over.`));
+    parts.unshift(el("p", { class: "muted" }, `A ${view.bots.autoplay} is playing your seat. Untick “Let a bot play my seat” to take over.`));
   }
   box.replaceChildren(...parts);
 }
@@ -917,7 +925,7 @@ function renderPlayers() {
       el(
         "span",
         { class: view.players[seat].out ? "struck" : seat === view.current_player && !view.over ? "now" : "" },
-        view.players[seat].name
+        view.players[seat].short // the player panel above has each bot's personality
       ),
     ])
   );
@@ -1183,7 +1191,7 @@ function newGame(seed) {
   setUpOutlines(opening.view.continents);
   applyReply(opening);
   $("bot-about").textContent = view.bots.about;
-  document.title = `Strategy game: deal ${seed} v ${view.bots.name}s`;
+  document.title = `Strategy game: deal ${seed} v ${view.bots.plural}`;
   return runBots();
 }
 

@@ -9,7 +9,9 @@ order.
 With ``--bots greedy`` or ``--bots heuristic``, seats 1 to 5 are GreedyBots
 or HeuristicBots instead and seat 0 is still a RandomBot, every seat seeded
 as before (``bridge.seat_bots``): the game the page's check mode plays with
-``?bots=greedy&check=1``, a RandomBot making your moves.
+``?bots=greedy&check=1``, a RandomBot making your moves. ``--bots mixed``
+seats the five personalities, in the order the deal sets
+(``bridge.seat_kinds``).
 
 Then it times the same batch of games the page times (seeds 0 to 19), for
 moves per second. It uses web/bridge.py's functions, so the Mac and the
@@ -35,7 +37,7 @@ sys.path.insert(0, str(ROOT))  # engine and bots
 sys.path.insert(0, str(ROOT / "web"))  # bridge.py, the page's Python
 
 import numpy as np  # noqa: E402
-from bridge import BOT_KINDS, game_result, seat_bots, speed_test, versions  # noqa: E402
+from bridge import TABLE_KINDS, game_result, seat_bots, seat_kinds, speed_test, versions  # noqa: E402
 
 from bots.random_bot import random_bots  # noqa: E402
 from engine.game import play_game  # noqa: E402
@@ -50,7 +52,7 @@ def seed_result(seed: int, bots: str = "random") -> dict:
     (all RandomBots by default, exactly as in random_games.py)."""
     rules = RuleSet()
     n = rules.num_players
-    players = random_bots(seed, n) if bots == "random" else seat_bots(seed, ["random"] + [bots] * (n - 1))
+    players = random_bots(seed, n) if bots == "random" else seat_bots(seed, seat_kinds(seed, 0, bots, "random", n))
     state, moves = play_game(rules, players, np.random.default_rng(seed))
     return game_result(seed, state, moves)
 
@@ -60,7 +62,7 @@ def main() -> None:
     parser.add_argument("seed", type=int, nargs="?", default=0, help="game number (default 0)")
     parser.add_argument("--speed-games", type=int, default=SPEED_GAMES, help="games to time (default 20; 0 skips)")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
-    parser.add_argument("--bots", default="random", choices=BOT_KINDS, help="the bots in seats 1 to 5 (default random)")
+    parser.add_argument("--bots", default="random", choices=TABLE_KINDS, help="the bots in seats 1 to 5 (default random)")
     args = parser.parse_args()
 
     result = seed_result(args.seed, args.bots)
@@ -72,7 +74,7 @@ def main() -> None:
     if args.json:
         print(json.dumps({"result": result, "speed": speed, "versions": info}))
         return
-    others = {"greedy": "GreedyBots", "heuristic": "HeuristicBots"}.get(args.bots)
+    others = {"greedy": "GreedyBots", "heuristic": "HeuristicBots", "mixed": "mixed personalities"}.get(args.bots)
     table = f", a RandomBot in seat 0 v 5 {others}" if others else ""
     print(f"Seed {result['seed']}{table} (Python {info['python']}, numpy {info['numpy']})")
     if result["winner"] is None:

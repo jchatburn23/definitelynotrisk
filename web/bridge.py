@@ -8,7 +8,10 @@ It never decides a rule: every move goes through ``engine.game.step``
 ``legal_actions`` and the other engine functions.
 
 - ``HumanGame(seed, human_seat=0, bots="random")``: you against five
-  bots, RandomBots, GreedyBots or HeuristicBots (``BOT_KINDS``). Every
+  bots: RandomBots, GreedyBots or HeuristicBots (``BOT_KINDS``), or the five
+  personalities, one each (``"mixed"``, bots/personalities.py), in a seat
+  order set by the deal (``personality_order``) and labelled like "Bot 2
+  (Turtle)". ``TABLE_KINDS`` is what the page's Bots menu offers. Every
   method returns a JSON string. Every bot sees every move (``observe``),
   so HeuristicBots remember how each player has treated them.
 - ``replay_log(log)`` and ``check_log(log)``: replay a downloaded game log
@@ -22,12 +25,16 @@ Seeding is the same everywhere: the engine's rng is ``default_rng(seed)`` and
 the bot in seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(6)``, as
 in ``random_bots(seed, 6)``. So a HumanGame of RandomBots whose human seat is
 autoplayed by its RandomBot is exactly game ``seed`` of
-scripts/random_games.py and scripts/seed_result.py.
+scripts/random_games.py and scripts/seed_result.py. With mixed personalities,
+which personality sits where comes from child 6 of ``SeedSequence(seed)``,
+after the bots' children 0 to 5, so it takes no random numbers from the game
+or the bots.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import platform
@@ -37,6 +44,7 @@ import numpy as np
 
 from bots.greedy_bot import GreedyBot
 from bots.heuristic_bot import default_bot
+from bots.personalities import PERSONALITIES, personality_bot
 from bots.random_bot import RandomBot, random_bots
 from engine import battle
 from engine.actions import (
@@ -94,8 +102,8 @@ from engine.map_classic import (
 from engine.rules import RuleSet
 from engine.state import GameState
 
-#: The bots the page can play against: name -> (makes one from an rng, what
-#: the page says about them).
+#: The bots a seat can hold: name -> (makes one from an rng, what the page
+#: says about them). The personalities use eval/tournament.py's names.
 BOT_KINDS = {
     "random": (RandomBot, "RandomBots, which pick random legal moves"),
     "greedy": (GreedyBot, "GreedyBots, which follow a few simple greedy rules"),
@@ -103,7 +111,28 @@ BOT_KINDS = {
         default_bot,
         "HeuristicBots, which weigh up each move and remember how every player has treated them",
     ),
+    **{
+        f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBots with the {p.label} personality: {p.about}")
+        for name, p in PERSONALITIES.items()
+    },
 }
+
+#: Five personalities, one in each bot seat.
+MIXED = "mixed"
+_LABELS = [p.label for p in PERSONALITIES.values()]
+MIXED_ABOUT = (
+    "HeuristicBots with five personalities, one each: "
+    + ", ".join(_LABELS[:-1])
+    + f" and {_LABELS[-1]}; the deal sets who sits where"
+)
+
+#: What the page's Bots menu offers (and ?bots= accepts): every bot of one
+#: kind, or the five personalities.
+TABLE_KINDS = ("random", "greedy", "heuristic", MIXED)
+
+#: The kind of bot that plays the human's seat when asked to, with mixed
+#: personalities: HeuristicBot with DEFAULT weights.
+MIXED_AUTOPLAY = "heuristic"
 
 
 try:  # In the browser, Pyodide turns a JavaScript null into jsnull, not None.
@@ -121,6 +150,40 @@ def make_bots(seed: int, n: int, kind: str = "random") -> list:
     """``n`` bots of one kind for game ``seed``, seeded like ``random_bots``:
     seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(n)``."""
     return seat_bots(seed, [kind] * n)
+
+
+def personality_order(seed: int) -> list[str]:
+    """The five personalities in the order deal ``seed`` seats them, as
+    bot kinds: a permutation drawn from child 6 of ``SeedSequence(seed)``
+    (children 0 to 5 seed the bots, and the engine has ``default_rng(seed)``)."""
+    names = [f"heuristic_{name}" for name in PERSONALITIES]
+    rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(7)[6])
+    return [names[i] for i in rng.permutation(len(names))]
+
+
+def seat_kinds(seed: int, human_seat: int, bots: str, autoplay: str | None = None, n: int = 6) -> list[str]:
+    """The kind of bot in every seat of a game against ``bots`` (a
+    ``TABLE_KINDS`` name or any ``BOT_KINDS`` name): ``autoplay`` in the
+    human's seat (if None, the same kind as the others, or HeuristicBot with
+    mixed personalities), and with mixed personalities the five in
+    ``personality_order(seed)``, in seat order."""
+    if bots != MIXED and bots not in BOT_KINDS:
+        raise ValueError(f"unknown bots {bots!r} (known: {', '.join([*BOT_KINDS, MIXED])})")
+    if autoplay is None:
+        autoplay = MIXED_AUTOPLAY if bots == MIXED else bots
+    if bots == MIXED:
+        if n - 1 != len(PERSONALITIES):
+            raise ValueError(f"mixed personalities need {len(PERSONALITIES) + 1} players, not {n}")
+        others = iter(personality_order(seed))
+        return [autoplay if p == human_seat else next(others) for p in range(n)]
+    return [autoplay if p == human_seat else bots for p in range(n)]
+
+
+def bot_label(bot) -> str:
+    """What a bot is, for logs and labels: "GreedyBot", "HeuristicBot", or
+    "HeuristicBot (Turtle)" for a personality."""
+    name = getattr(bot, "name", None)
+    return f"{type(bot).__name__} ({name})" if name else type(bot).__name__
 
 
 def seat_bots(seed: int, kinds: list) -> list:
@@ -196,10 +259,11 @@ class HumanGame:
     """One human against five bots, for the game page.
 
     Seat ``human_seat`` is the human; every other seat is a bot of the kind
-    ``bots`` names in ``BOT_KINDS`` (RandomBot by default), an AI, and the
-    page says so (ground rule 7). The engine's rng is ``default_rng(seed)``
-    and the bots come from ``seat_bots``, seeded like ``make_bots(seed, 6,
-    bots)``.
+    ``bots`` names in ``BOT_KINDS`` (RandomBot by default), or with ``bots
+    = "mixed"`` one of the five personalities each (``seat_kinds``), an AI,
+    and the page says so (ground rule 7). The engine's rng is
+    ``default_rng(seed)`` and the bots come from ``seat_bots``, seeded like
+    ``make_bots(seed, 6, bots)``.
 
     The page asks for ``view()``, which holds everything it shows and every
     move it may offer, all worked out by the engine. It sends the human's
@@ -211,8 +275,8 @@ class HumanGame:
 
     ``autoplay_action()`` asks the bot for the human's seat what it would
     do. It's of the kind ``autoplay`` names, or the same kind as the others
-    if that's None (or JavaScript's null), seeded like the others
-    (``seat_bots``). The page uses it
+    if that's None (or JavaScript's null; HeuristicBot with mixed
+    personalities), seeded like the others (``seat_bots``). The page uses it
     for "let a bot play for me" (the same kind) and for its check mode (a
     RandomBot, whose moves can always be clicked). With RandomBots, if it
     makes every human move, the game is exactly game ``seed`` of
@@ -229,10 +293,12 @@ class HumanGame:
         self.seed = seed
         self.human_seat = human_seat
         self.bot_kind = bots
-        self.autoplay_kind = bots if _missing(autoplay) else autoplay
-        kinds = [self.autoplay_kind if p == human_seat else bots for p in range(n)]
+        kinds = seat_kinds(seed, human_seat, bots, None if _missing(autoplay) else autoplay, n)
+        self.autoplay_kind = kinds[human_seat]
         self.bots = seat_bots(seed, kinds)  # bots[human_seat] only plays when autoplay asks it to
         self.bot_name = type(self.bots[(human_seat + 1) % n]).__name__
+        # Personalities show in the bots' names: "Bot 2 (Turtle)".
+        self.styles = {p: bot.name for p, bot in enumerate(self.bots) if p != human_seat and getattr(bot, "name", None)}
         self._observers = observers(self.bots)  # every bot, the human seat's included, sees every move
         self.rng = np.random.default_rng(seed)
         self.state = new_game(self.rules, self.rng)
@@ -336,12 +402,16 @@ class HumanGame:
     # -- Names --
 
     def name(self, seat: int) -> str:
-        """"You" for the human, "Bot 3" for the bot in seat 3."""
-        return "You" if seat == self.human_seat else f"Bot {seat}"
+        """"You" for the human, "Bot 3" for the bot in seat 3, or "Bot 3
+        (Turtle)" for a personality."""
+        if seat == self.human_seat:
+            return "You"
+        style = self.styles.get(seat)
+        return f"Bot {seat} ({style})" if style else f"Bot {seat}"
 
     def _obj(self, seat: int) -> str:
         """The name in the middle of a sentence: "you" or "Bot 3"."""
-        return "you" if seat == self.human_seat else f"Bot {seat}"
+        return "you" if seat == self.human_seat else self.name(seat)
 
     def _does(self, seat: int, verb: str) -> str:
         """"You place" or "Bot 3 places"."""
@@ -368,7 +438,11 @@ class HumanGame:
             {
                 "seat": p,
                 "name": self.name(p),
+                "short": "You" if p == self.human_seat else f"Bot {p}",  # without the personality
                 "ai": p != self.human_seat,
+                # The bot ("HeuristicBot (Turtle)") and its personality, if any.
+                "bot": None if p == self.human_seat else bot_label(self.bots[p]),
+                "style": self.styles.get(p),
                 "territories": int(land[p]),
                 "armies": int(troops[p]),
                 # Armies at the start of their next turn if the board stayed
@@ -397,7 +471,13 @@ class HumanGame:
         return {
             "seed": self.seed,
             "human_seat": self.human_seat,
-            "bots": {"kind": self.bot_kind, "name": self.bot_name, "about": BOT_KINDS[self.bot_kind][1]},
+            "bots": {
+                "kind": self.bot_kind,
+                "name": self.bot_name,
+                "plural": "mixed personalities" if self.bot_kind == MIXED else f"{self.bot_name}s",
+                "about": MIXED_ABOUT if self.bot_kind == MIXED else BOT_KINDS[self.bot_kind][1],
+                "autoplay": bot_label(self.bots[self.human_seat]),
+            },
             "players": players,
             "turn_order": list(state.turn_order),
             "current_player": state.current_player,
@@ -611,7 +691,7 @@ class HumanGame:
 
     def _turn_start(self, state: GameState) -> list[dict]:
         seat = state.current_player
-        whose = "Your" if seat == self.human_seat else f"Bot {seat}'s"
+        whose = "Your" if seat == self.human_seat else f"{self.name(seat)}'s"
         text = f"Round {state.round}: {whose} turn, {state.armies_to_place} armies to place"
         return [{"kind": "turn", "seat": seat, "text": text, "territories": []}]
 
@@ -630,7 +710,8 @@ class HumanGame:
             "seed": self.seed,
             "engine_rng": "numpy.random.default_rng(seed)",
             "human_seat": self.human_seat,
-            "players": ["human" if p == self.human_seat else self.bot_name for p in range(state.num_players)],
+            # Each seat's bot, by name: "HeuristicBot (Turtle)" for a personality.
+            "players": ["human" if p == self.human_seat else bot_label(self.bots[p]) for p in range(state.num_players)],
             "autoplay_moves": self.autoplay_moves,
             "rules": dataclasses.asdict(self.rules),
             "actions": self.actions,

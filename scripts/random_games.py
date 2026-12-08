@@ -5,8 +5,9 @@ Game ``i`` uses seed ``i``: the engine's rng (setup and dice) is
 ``SeedSequence(i)``. So any game can be replayed exactly from its number.
 
 The first games are played one at a time in this process, to time one core
-on its own. The rest are shared out over every CPU core. Each finished game
-is checked, and a summary is saved as JSON.
+on its own. The rest are shared out over 6 worker processes (``--workers``;
+on my Mac, batches of games use at most 6). Each finished game is checked,
+and a summary is saved as JSON.
 
 Run it from the project folder:
 
@@ -124,7 +125,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--games", type=int, default=10_000, help="how many games (default 10,000)")
     parser.add_argument("--one-core-games", type=int, default=50, help="games timed on one core first (default 50)")
-    parser.add_argument("--workers", type=int, default=os.cpu_count(), help="processes for the rest (default: every core)")
+    parser.add_argument("--workers", type=int, default=min(6, os.cpu_count() or 1), help="processes for the rest (default 6: on my Mac, batches of games use at most 6)")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "random_games.json", help="where to save the summary")
     args = parser.parse_args()
 

@@ -2,7 +2,10 @@
 
 A *candidate* bot plays against five copies of a *field* bot. For every seed
 the candidate plays one game from each of the six seats, so luck of the deal
-and of the turn order evens out. Games are shared out over every CPU core.
+and of the turn order evens out. Games are shared out over at most
+``DEFAULT_WORKERS`` (6) processes unless ``--workers`` says otherwise: on my
+Mac, batches of games use at most 6 (CLAUDE.md section 9). The results never
+depend on how many.
 
 **Seeding.** Game (seed, seat) is the game for ``seed`` with the candidate in
 ``seat``:
@@ -32,21 +35,28 @@ Run it from the project folder:
 
 Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot), ``turtle``
 (TurtleBot), ``heuristic`` (HeuristicBot with its hand-set ``DEFAULT``
-weights) and ``heuristic_v1`` (HeuristicBot with ``DEFAULT_V1``, the weights
-before M4 step 3, for comparison). Games are played with
-``engine.game.play_game``, so bots that remember (``observe``) see every move.
+weights), ``heuristic_v1`` (HeuristicBot with ``DEFAULT_V1``, the weights
+before M4 step 3, for comparison) and the five personalities
+(bots/personalities.py): ``heuristic_aggressive``, ``heuristic_turtle``,
+``heuristic_good_neighbour``, ``heuristic_leader_basher`` and
+``heuristic_opportunist``. Games are played with ``engine.game.play_game``,
+so bots that remember (``observe``) see every move.
 
 **What else it counts.** Every game is also watched by
 eval/table_stats.py's ``TableStats``: bonus breaks, how many turns each
 continent hold paid its bonus, and the share of attacks made while a
 runaway leader was ahead that went at the leader. The summary adds them up
-under ``"table"``.
+under ``"table"``. eval/style.py's ``StyleStats`` watches too, and the
+candidate's style numbers (attacks per turn, the win chance of its attacks,
+how often it goes for the leader, keeps truces, hits back...) are added up
+under ``"style"``.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import json
 import math
 import multiprocessing
@@ -65,10 +75,12 @@ import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
 from bots.heuristic_bot import DEFAULT_V1, HeuristicBot, default_bot  # noqa: E402
+from bots.personalities import PERSONALITIES, personality_bot  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
 from bots.turtle_bot import TurtleBot  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
+from eval.style import StyleStats, style_summary  # noqa: E402
 from eval.table_stats import RUNAWAY, TableStats  # noqa: E402
 
 
@@ -84,7 +96,15 @@ BOTS = {
     "turtle": (TurtleBot, "TurtleBot"),
     "heuristic": (default_bot, "HeuristicBot"),
     "heuristic_v1": (heuristic_v1, "HeuristicBot (v1 weights)"),
+    **{
+        f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBot ({p.label})")
+        for name, p in PERSONALITIES.items()
+    },
 }
+
+#: Worker processes unless told otherwise. On my Mac, batches of games use
+#: at most 6 (CLAUDE.md section 9): every core makes it too hot.
+DEFAULT_WORKERS = min(6, os.cpu_count() or 1)
 
 #: z for a two-sided 95% confidence interval.
 Z95 = 1.959963984540054
@@ -141,8 +161,8 @@ def play_one(job: tuple) -> dict:
     candidate, field, seed, seat, rules = job
     start = time.perf_counter()
     players = make_players(candidate, field, seed, seat, rules.num_players)
-    table = TableStats()
-    state, moves = play_game(rules, players, np.random.default_rng(seed), watchers=[table])
+    table, style = TableStats(), StyleStats(rules.num_players)
+    state, moves = play_game(rules, players, np.random.default_rng(seed), watchers=[table, style])
     table.finish(state)
     champion = winner(state)
     return {
@@ -156,6 +176,7 @@ def play_one(job: tuple) -> dict:
         "rounds": state.round,
         "moves": moves,
         "table": table.result(),
+        "style": style.result()[seat],
         "seconds": time.perf_counter() - start,
     }
 
@@ -164,8 +185,8 @@ def run_tournament(candidate: str, field: str, seeds, rules: RuleSet | None = No
     """Play every (seed, seat) game and return the summary (see ``summarise``).
 
     ``seeds`` is a list of game seeds; each one gives ``num_players`` games.
-    ``workers`` is the number of processes (default: every core); 1 plays in
-    this process. The results don't depend on it.
+    ``workers`` is the number of processes (default ``DEFAULT_WORKERS``, at
+    most 6); 1 plays in this process. The results don't depend on it.
     """
     for name in (candidate, field):
         if name not in BOTS:
@@ -173,16 +194,27 @@ def run_tournament(candidate: str, field: str, seeds, rules: RuleSet | None = No
     rules = RuleSet() if rules is None else rules
     seeds = [int(s) for s in seeds]
     jobs = [(candidate, field, seed, seat, rules) for seed in seeds for seat in range(rules.num_players)]
-    workers = os.cpu_count() if workers is None else workers
+    workers = DEFAULT_WORKERS if workers is None else workers
     start = time.perf_counter()
-    if workers == 1:
-        games = [play_one(job) for job in jobs]
-    else:
-        with multiprocessing.Pool(workers) as pool:
-            games = list(pool.imap_unordered(play_one, jobs, chunksize=max(1, min(20, len(jobs) // (4 * workers)))))
+    games = play_all(play_one, jobs, workers)
     seconds = time.perf_counter() - start
     games.sort(key=lambda g: (g["seed"], g["seat"]))
     return summarise(candidate, field, rules, seeds, games, seconds, workers)
+
+
+def play_all(play, jobs: list, workers: int) -> list:
+    """``[play(job) for job in jobs]``, shared out over ``workers``
+    processes (1: in this one), in whatever order they finish: sort them
+    afterwards. Each game depends only on its job, so the results are the
+    same for any number of workers. Games go out one at a time: a game takes
+    at least 10 ms, far more than handing it out, and a long stalemate in a
+    batch of games would hold up the end of the run."""
+    if workers < 1:
+        raise ValueError(f"need at least 1 worker, not {workers}")
+    if workers == 1:
+        return [play(job) for job in jobs]
+    with multiprocessing.Pool(workers) as pool:
+        return list(pool.imap_unordered(play, jobs, chunksize=1))
 
 
 def plural(name: str) -> str:
@@ -227,6 +259,7 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
         "average_rounds": float(np.mean([g["rounds"] for g in games])),
         "average_moves": float(np.mean([g["moves"] for g in games])),
         "table": table_summary(games),
+        "style": style_summary(games),
         "by_seat": split("seat", range(num_players)),
         "by_turn_position": split("turn_position", range(1, num_players + 1)),
         "seconds": seconds,
@@ -285,6 +318,7 @@ def report(s: dict) -> str:
             f"  Finishing position {s['average_position']:.2f} (95% CI {plo:.2f} to {phi:.2f}; chance {s['chance_average_position']:.1f})",
             f"  Rounds             {s['average_rounds']:.1f} on average",
             *table_lines(s.get("table")),
+            *style_lines(s.get("style")),
             f"  Speed              {s['games_per_second']:.1f} games/s on {s['workers']} "
             f"{'core' if s['workers'] == 1 else 'cores'} ({s['seconds']:.1f} s)",
         ]
@@ -308,13 +342,31 @@ def table_lines(t: dict | None) -> list[str]:
     ]
 
 
+def style_lines(st: dict | None) -> list[str]:
+    """The candidate's style numbers (eval/style.py) as report lines."""
+    if not st:
+        return []
+
+    def f(key, fmt):
+        return "–" if st[key] is None else fmt.format(st[key])
+
+    return [
+        f"  Its style          {f('attacks_per_turn', '{:.2f}')} attacks a turn at {f('attack_win_chance', '{:.0%}')} "
+        f"win chance, losing {f('armies_lost_per_capture', '{:.2f}')} armies per territory taken",
+        f"                     leader ratio {f('leader_ratio', '{:.2f}')}, {f('truce_attack_share', '{:.1%}')} of attacks "
+        f"on truce partners, hits back {f('hit_back_rate', '{:.0%}')}",
+        f"                     a game: {f('bonus_breaks_per_game', '{:.1f}')} bonus breaks, "
+        f"{f('continent_rounds_per_game', '{:.1f}')} rounds holding a continent, {f('knockouts_per_game', '{:.2f}')} knockouts",
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--candidate", required=True, choices=BOTS, help="the bot being tested")
     parser.add_argument("--field", required=True, choices=BOTS, help="the bot filling the other five seats")
     parser.add_argument("--seeds", type=int, default=500, help="how many seeds; each gives 6 games (default 500)")
     parser.add_argument("--first-seed", type=int, default=0, help="the first seed (default 0)")
-    parser.add_argument("--workers", type=int, default=os.cpu_count(), help="processes (default: every core)")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"processes (default {DEFAULT_WORKERS})")
     parser.add_argument("--name", help="saves to runs/tournament-<name>.json (default: <candidate>-vs-<field>)")
     args = parser.parse_args()
 

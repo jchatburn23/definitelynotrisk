@@ -233,9 +233,14 @@ def check_weights(weights) -> dict[str, float]:
     return checked
 
 
-def weights_to_json(weights, name: str | None = None) -> str:
-    """Weights as a JSON document, every feature listed in feature order."""
-    data = {"format": WEIGHTS_FORMAT, "version": WEIGHTS_VERSION, "name": name, "weights": check_weights(weights)}
+def weights_to_json(weights, name: str | None = None, **notes) -> str:
+    """Weights as a JSON document, every feature listed in feature order.
+    ``notes`` (plain data, such as ``about="..."``) go in before the weights,
+    for people reading the file; ``weights_from_json`` ignores them."""
+    clash = sorted(set(notes) & {"format", "version", "name", "weights"})
+    if clash:
+        raise ValueError(f"{', '.join(clash)} can't be a note: the file uses that name itself")
+    data = {"format": WEIGHTS_FORMAT, "version": WEIGHTS_VERSION, "name": name, **notes, "weights": check_weights(weights)}
     return json.dumps(data, indent=1) + "\n"
 
 
@@ -249,9 +254,9 @@ def weights_from_json(text: str) -> dict[str, float]:
     return check_weights(data.get("weights"))
 
 
-def save_weights(weights, path, name: str | None = None) -> None:
+def save_weights(weights, path, name: str | None = None, **notes) -> None:
     """Write weights to a JSON file (``weights_to_json``)."""
-    Path(path).write_text(weights_to_json(weights, name))
+    Path(path).write_text(weights_to_json(weights, name, **notes))
 
 
 def load_weights(path) -> dict[str, float]:
@@ -400,10 +405,13 @@ class _Scorer:
 class HeuristicBot:
     """Scores candidate moves with ``weights · features`` (see the module
     docstring). ``weights`` is a dict of feature names to numbers (missing
-    names count as 0); ``rng`` breaks ties. Use one bot per seat per game:
-    it remembers what every player has done (``observe``)."""
+    names count as 0); ``rng`` breaks ties. ``name`` says which weights
+    these are, e.g. a personality's ("Turtle"), for labels and logs; it
+    doesn't change how the bot plays. Use one bot per seat per game: it
+    remembers what every player has done (``observe``)."""
 
-    def __init__(self, weights, rng: np.random.Generator) -> None:
+    def __init__(self, weights, rng: np.random.Generator, name: str | None = None) -> None:
+        self.name = name
         self.weights = check_weights(weights)
         self.w = [self.weights[name] for name in FEATURE_NAMES]
         self.rng = rng

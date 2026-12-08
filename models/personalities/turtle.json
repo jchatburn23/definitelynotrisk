@@ -1,0 +1,76 @@
+{
+ "format": "definitelynotrisk heuristic weights",
+ "version": 1,
+ "name": "turtle",
+ "label": "Turtle",
+ "about": "Stacks and guards its continents, and attacks only at great odds.",
+ "changed_from_default": {
+  "attack": {
+   "default": -1.6,
+   "here": -1.8
+  },
+  "expected_losses": {
+   "default": -4.0,
+   "here": -8.0
+  },
+  "thin_after": {
+   "default": -1.0,
+   "here": -1.5
+  },
+  "stack": {
+   "default": 1.0,
+   "here": 2.0
+  },
+  "defend_continent": {
+   "default": 3.0,
+   "here": 6.0
+  },
+  "border_exposure": {
+   "default": -0.3,
+   "here": -0.8
+  }
+ },
+ "weights": {
+  "attack": -1.8,
+  "fortify": -0.05,
+  "trade": 0.0,
+  "win_chance": 1.0,
+  "expected_losses": -8.0,
+  "expected_kills": 0.3,
+  "continent_income": 0.0,
+  "continent_holdable": 5.0,
+  "takes_continent": 3.0,
+  "breaks_continent": 1.0,
+  "earns_card": 0.7,
+  "border_exposure": -0.8,
+  "stack": 2.0,
+  "trade_armies": 1.0,
+  "cards_held": -0.1,
+  "spends_wild": -0.05,
+  "target_strength": 0.4,
+  "target_income": 0.1,
+  "target_closeness": 0.5,
+  "leader_gap": 1.0,
+  "press_win": 0.8,
+  "removes_threat": 0.6,
+  "defend_continent": 6.0,
+  "feeds_leader": -12.0,
+  "contain_leader": 2.0,
+  "knockout": 0.4,
+  "knockout_cards": 0.8,
+  "prey": 0.4,
+  "my_knockout_risk": -1.0,
+  "leaves_prey": -1.5,
+  "thin_after": -1.5,
+  "bonus_breaks": -0.3,
+  "becomes_leader": -0.3,
+  "bonus_retaliation": -0.4,
+  "truce_partner": -0.3,
+  "hit_back": 0.25,
+  "grudge": 0.15,
+  "ongoing_war": 0.1,
+  "join_in": 0.3,
+  "bonus_truce": -1.5,
+  "kingmaking": -0.5
+ }
+}

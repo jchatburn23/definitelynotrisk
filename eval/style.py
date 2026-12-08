@@ -1,0 +1,295 @@
+"""How a bot plays, beyond whether it wins: its style numbers.
+
+``StyleStats`` watches a game like eval/table_stats.py's ``TableStats``
+(``observe(before, action, after)`` after every move; ``play_game(...,
+watchers=[style])``) and counts, for every seat:
+
+- **Attacks per turn.** An attack counts once per territory attacked per
+  turn, however many rolls it took (as in bots/memory.py), and a turn is one
+  of the player's own turns.
+- **Average win chance** of its attacks: the blitz win chance (the game's
+  dice mode, from bots/odds.py, the bots' own odds) of the first attack on
+  each territory each turn, with the troops committed. For a single roll,
+  it's the chance of blitzing with all but one.
+- **Armies lost per territory taken:** troops it lost attacking, every roll
+  counted, over the territories it captured.
+- **Leader ratio:** of its attacks made while another player led (the
+  strongest player, ``board_stats`` in bots/features.py, ahead by any
+  margin), the share that went at the leader, over the leader's share of
+  its options (enemy territories next to its territories with 2 or more
+  armies), averaged over those attacks. 1 means no preference; 2 means it
+  attacked the leader twice as often as picking targets at random would.
+  The JSON also has it for a *runaway* leader (at least ``RUNAWAY`` ahead,
+  as in eval/table_stats.py).
+- **Attacks on truce partners:** the share of its attacks on a player it had
+  a truce with when its turn began: a shared border quiet for
+  ``TRUCE_TURNS`` turns (bots/memory.py, which this watcher keeps its own of,
+  from public information).
+- **Hitting back within a round:** when players attacked it since its last
+  turn and still border it, the share of them it attacks in its next turn,
+  before their next turn comes round.
+- **Bonus breaks:** captures from a player who owned the whole continent.
+- **Rounds holding a continent:** its turns that began with it owning at
+  least one whole continent, so turns a bonus was paid.
+- **Knockouts:** players it knocked out.
+
+``style_summary`` adds a bot's numbers up over many games, with its average
+finishing position, rounds a game and draws; ``style_table`` prints them.
+eval/tournament.py keeps the candidate's numbers for every game, and
+eval/league.py every seat's.
+
+Run it from the project folder to get the style table, DEFAULT and each
+personality one at a time against five of a field bot:
+
+    python eval/style.py --field heuristic --seeds 250
+    python eval/style.py --field greedy --seeds 500 --candidates heuristic heuristic_turtle
+
+It plays those tournaments with eval/tournament.py (at most 6 worker
+processes by default, ``--workers``), so the one-vs-field results come with
+it, and saves everything to ``runs/style-<field>.json``. Python and numpy
+only.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # so `engine` and `bots` import when run as a script
+
+import numpy as np  # noqa: E402
+
+from bots.features import board_stats  # noqa: E402
+from bots.memory import TRUCE_TURNS, Memory  # noqa: E402
+from bots.odds import win_chance  # noqa: E402
+from engine.actions import Attack  # noqa: E402
+from engine.map_classic import CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT  # noqa: E402
+from eval.table_stats import RUNAWAY  # noqa: E402
+
+_CONTINENT_OF = TERRITORY_CONTINENT.tolist()
+
+#: What StyleStats counts for each seat in one game.
+COUNTS = (
+    "turns",
+    "attacks",
+    "win_chance",  # summed over attacks
+    "armies_lost",
+    "captures",
+    "leader_attacks",  # attacks made while another player led
+    "on_leader",
+    "leader_by_chance",  # the leader's share of the options, summed over those attacks
+    "runaway_attacks",
+    "runaway_on_leader",
+    "runaway_by_chance",
+    "truce_attacks",
+    "hit_back_chances",
+    "hit_backs",
+    "bonus_breaks",
+    "continent_turns",
+    "knockouts",
+)
+
+
+class StyleStats:
+    """Every seat's style numbers in one game (see the module docstring).
+    Call ``observe`` after every move from the first; ``result()`` gives a
+    dict of ``COUNTS`` for each seat."""
+
+    def __init__(self, num_players: int = 6) -> None:
+        self.num_players = num_players
+        self.memory = Memory(num_players)  # public information only, for truces
+        self.counts = [dict.fromkeys(COUNTS, 0) for _ in range(num_players)]
+        self._started = False
+        self._player: int | None = None  # whose turn it is
+        self._targets: set[int] = set()  # territories attacked this turn
+        self._truce: frozenset = frozenset()  # their truce partners when the turn began
+        self._chances: frozenset = frozenset()  # players to hit back at this turn
+        self._hit: set[int] = set()
+        self._attacked_by = [set() for _ in range(num_players)]  # since each player's last turn began
+
+    def observe(self, before, action, after) -> None:
+        if not self._started:
+            self._started = True
+            self._turn_starts(before)
+        if type(action) is Attack:
+            self._attack(before, action, after)
+        self.memory.observe(before, action, after)
+        if after.turn != before.turn or (after.phase == "game_over" and before.phase != "game_over"):
+            self._turn_ends()
+            if after.phase != "game_over":
+                self._turn_starts(after)
+
+    def _turn_starts(self, state) -> None:
+        p = state.current_player
+        c = self.counts[p]
+        c["turns"] += 1
+        owners = state.owners.tolist()
+        if any(all(owners[t] == p for t in members) for members in CONTINENT_TERRITORIES):
+            c["continent_turns"] += 1
+        quiet = self.memory.quiet[p]
+        self._truce = frozenset(q for q in range(self.num_players) if q != p and quiet[q] >= TRUCE_TURNS)
+        neighbours = {owners[n] for t, o in enumerate(owners) if o == p for n in NEIGHBOURS[t]}
+        self._chances = frozenset(b for b in self._attacked_by[p] if b in neighbours and b != p)
+        self._attacked_by[p] = set()
+        self._player, self._targets, self._hit = p, set(), set()
+
+    def _turn_ends(self) -> None:
+        c = self.counts[self._player]
+        c["hit_back_chances"] += len(self._chances)
+        c["hit_backs"] += len(self._hit)
+        self._chances = frozenset()
+
+    def _attack(self, before, action, after) -> None:
+        p = before.current_player
+        c = self.counts[p]
+        s, t = int(action.source), int(action.target)
+        owners, armies = before.owners.tolist(), before.armies.tolist()
+        b = owners[t]
+        captured = int(after.owners[t]) == p
+        self._attacked_by[b].add(p)
+        # Captured: the troops left at the source, plus any that already
+        # moved in (only when the capture ended the game).
+        left = int(after.armies[s]) + (int(after.armies[t]) if captured else 0)
+        c["armies_lost"] += armies[s] - left
+        if t not in self._targets:
+            self._targets.add(t)
+            c["attacks"] += 1
+            troops = action.commit if action.blitz and action.commit is not None else armies[s] - 1
+            c["win_chance"] += win_chance(troops, armies[t], before.rules.dice_mode)
+            stats = board_stats(owners, armies, before.num_players)
+            if stats.leader != p and stats.dominance > 0:
+                leader = stats.leader
+                options = {n for x, o in enumerate(owners) if o == p and armies[x] >= 2 for n in NEIGHBOURS[x] if owners[n] != p}
+                share = sum(owners[n] == leader for n in options) / len(options)
+                c["leader_attacks"] += 1
+                c["on_leader"] += b == leader
+                c["leader_by_chance"] += share
+                if stats.dominance >= RUNAWAY:
+                    c["runaway_attacks"] += 1
+                    c["runaway_on_leader"] += b == leader
+                    c["runaway_by_chance"] += share
+            if b in self._truce:
+                c["truce_attacks"] += 1
+            if b in self._chances:
+                self._hit.add(b)
+        if captured:
+            c["captures"] += 1
+            if all(owners[x] == b for x in CONTINENT_TERRITORIES[_CONTINENT_OF[t]]):
+                c["bonus_breaks"] += 1
+            if not (after.owners == b).any():
+                c["knockouts"] += 1
+
+    def result(self) -> list[dict]:
+        """``COUNTS`` for every seat, as plain numbers."""
+        return [{k: (float(v) if k.endswith("chance") else int(v)) for k, v in c.items()} for c in self.counts]
+
+
+def _ratio(a, b):
+    return a / b if b else None
+
+
+def style_summary(games: list[dict]) -> dict | None:
+    """One bot's style over ``games``, each ``{"style": counts, "position",
+    "rounds", "draw"}`` (as eval/tournament.py and eval/league.py record
+    them): the numbers in the module docstring, plus its average finishing
+    position, rounds a game and draws. None if no game has style counts."""
+    games = [g for g in games if g.get("style")]
+    if not games:
+        return None
+    n = len(games)
+    t = {k: sum(g["style"][k] for g in games) for k in COUNTS}
+    draws = sum(bool(g["draw"]) for g in games)
+    return {
+        "games": n,
+        "attacks_per_turn": _ratio(t["attacks"], t["turns"]),
+        "attack_win_chance": _ratio(t["win_chance"], t["attacks"]),
+        "armies_lost_per_capture": _ratio(t["armies_lost"], t["captures"]),
+        "leader_ratio": _ratio(t["on_leader"], t["leader_by_chance"]),
+        "leader_attack_share": _ratio(t["on_leader"], t["leader_attacks"]),
+        "leader_share_by_chance": _ratio(t["leader_by_chance"], t["leader_attacks"]),
+        "runaway_leader_ratio": _ratio(t["runaway_on_leader"], t["runaway_by_chance"]),
+        "truce_attack_share": _ratio(t["truce_attacks"], t["attacks"]),
+        "hit_back_rate": _ratio(t["hit_backs"], t["hit_back_chances"]),
+        "bonus_breaks_per_game": t["bonus_breaks"] / n,
+        "continent_rounds_per_game": t["continent_turns"] / n,
+        "knockouts_per_game": t["knockouts"] / n,
+        "average_position": float(np.mean([g["position"] for g in games])),
+        "rounds_per_game": float(np.mean([g["rounds"] for g in games])),
+        "draws": draws,
+        "draw_rate": draws / n,
+        "totals": t,
+    }
+
+
+#: The table's columns: (heading, key in style_summary, format).
+COLUMNS = (
+    ("Attacks a turn", "attacks_per_turn", "{:.2f}"),
+    ("Win chance", "attack_win_chance", "{:.0%}"),
+    ("Lost per capture", "armies_lost_per_capture", "{:.2f}"),
+    ("Leader ratio", "leader_ratio", "{:.2f}"),
+    ("On truce partners", "truce_attack_share", "{:.1%}"),
+    ("Hits back", "hit_back_rate", "{:.0%}"),
+    ("Bonus breaks", "bonus_breaks_per_game", "{:.1f}"),
+    ("Rounds holding", "continent_rounds_per_game", "{:.1f}"),
+    ("Knockouts", "knockouts_per_game", "{:.2f}"),
+    ("Position", "average_position", "{:.2f}"),
+    ("Rounds", "rounds_per_game", "{:.1f}"),
+    ("Draws", "draw_rate", "{:.1%}"),
+)
+
+
+def style_table(rows: list[tuple[str, dict]]) -> str:
+    """A Markdown table of ``(name, style_summary)`` rows."""
+
+    def cell(value, fmt):
+        return "–" if value is None else fmt.format(value)
+
+    lines = [
+        "| Bot | " + " | ".join(h for h, _, _ in COLUMNS) + " |",
+        "|---|" + "---|" * len(COLUMNS),
+    ]
+    for name, s in rows:
+        lines.append(f"| {name} | " + " | ".join(cell(s[k], fmt) for _, k, fmt in COLUMNS) + " |")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    import argparse
+    import json
+    import time
+
+    from bots.personalities import PERSONALITIES
+    from eval.tournament import BOTS, DEFAULT_WORKERS, report, run_tournament
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    default = ["heuristic"] + [f"heuristic_{p}" for p in PERSONALITIES]
+    parser.add_argument("--candidates", nargs="+", default=default, choices=BOTS, help="the bots to measure (default DEFAULT and the five personalities)")
+    parser.add_argument("--field", default="heuristic", choices=BOTS, help="the bot in the other five seats (default heuristic)")
+    parser.add_argument("--seeds", type=int, default=250, help="seeds for each candidate; each gives 6 games (default 250)")
+    parser.add_argument("--first-seed", type=int, default=0, help="the first seed (default 0)")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"processes (default {DEFAULT_WORKERS})")
+    parser.add_argument("--name", help="saves to runs/style-<name>.json (default: the field)")
+    args = parser.parse_args()
+
+    seeds = range(args.first_seed, args.first_seed + args.seeds)
+    start = time.perf_counter()
+    runs = {}
+    for candidate in args.candidates:
+        summary = run_tournament(candidate, args.field, seeds, workers=args.workers)
+        print(report(summary), flush=True)
+        runs[candidate] = summary
+    seconds = time.perf_counter() - start
+    rows = [(BOTS[c][1], runs[c]["style"]) for c in args.candidates]
+    print(f"\nStyle against five {BOTS[args.field][1]}s, seeds {seeds.start} to {seeds.stop - 1} "
+          f"({len(seeds) * 6:,} games each, {seconds / 60:.1f} minutes in all):\n")
+    print(style_table(rows))
+    out = ROOT / "runs" / f"style-{args.name or args.field}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"field": args.field, "seconds": seconds, "runs": runs}, indent=1) + "\n")
+    print(f"Saved to {out}")
+
+
+if __name__ == "__main__":
+    main()

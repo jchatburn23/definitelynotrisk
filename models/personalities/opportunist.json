@@ -1,0 +1,72 @@
+{
+ "format": "definitelynotrisk heuristic weights",
+ "version": 1,
+ "name": "opportunist",
+ "label": "Opportunist",
+ "about": "Hunts weak players holding cards and knockout chains, whoever that helps.",
+ "changed_from_default": {
+  "prey": {
+   "default": 0.4,
+   "here": 3.0
+  },
+  "knockout": {
+   "default": 0.4,
+   "here": 1.5
+  },
+  "knockout_cards": {
+   "default": 0.8,
+   "here": 3.0
+  },
+  "leaves_prey": {
+   "default": -1.5,
+   "here": 0.0
+  },
+  "kingmaking": {
+   "default": -0.5,
+   "here": 0.0
+  }
+ },
+ "weights": {
+  "attack": -1.6,
+  "fortify": -0.05,
+  "trade": 0.0,
+  "win_chance": 1.0,
+  "expected_losses": -4.0,
+  "expected_kills": 0.3,
+  "continent_income": 0.0,
+  "continent_holdable": 5.0,
+  "takes_continent": 3.0,
+  "breaks_continent": 1.0,
+  "earns_card": 0.7,
+  "border_exposure": -0.3,
+  "stack": 1.0,
+  "trade_armies": 1.0,
+  "cards_held": -0.1,
+  "spends_wild": -0.05,
+  "target_strength": 0.4,
+  "target_income": 0.1,
+  "target_closeness": 0.5,
+  "leader_gap": 1.0,
+  "press_win": 0.8,
+  "removes_threat": 0.6,
+  "defend_continent": 3.0,
+  "feeds_leader": -12.0,
+  "contain_leader": 2.0,
+  "knockout": 1.5,
+  "knockout_cards": 3.0,
+  "prey": 3.0,
+  "my_knockout_risk": -1.0,
+  "leaves_prey": 0.0,
+  "thin_after": -1.0,
+  "bonus_breaks": -0.3,
+  "becomes_leader": -0.3,
+  "bonus_retaliation": -0.4,
+  "truce_partner": -0.3,
+  "hit_back": 0.25,
+  "grudge": 0.15,
+  "ongoing_war": 0.1,
+  "join_in": 0.3,
+  "bonus_truce": -1.5,
+  "kingmaking": 0.0
+ }
+}

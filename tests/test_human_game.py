@@ -13,6 +13,8 @@ import numpy as np
 import pytest
 
 from bots.greedy_bot import GreedyBot
+from bots.heuristic_bot import DEFAULT, HeuristicBot
+from bots.personalities import PERSONALITIES, load_personality
 from bots.random_bot import RandomBot, random_bots
 from engine import battle
 from engine import map_classic as m
@@ -34,6 +36,7 @@ from web.bridge import (
     check_log,
     log_digest,
     make_bots,
+    personality_order,
     replay_log,
     seat_bots,
 )
@@ -751,7 +754,13 @@ def test_autoplay_game_matches_from_another_seat():
 def test_the_bots_are_randombots_unless_you_choose():
     game = HumanGame(4)
     assert all(isinstance(b, RandomBot) for b in game.bots)
-    assert view(game)["bots"] == {"kind": "random", "name": "RandomBot", "about": BOT_KINDS["random"][1]}
+    assert view(game)["bots"] == {
+        "kind": "random",
+        "name": "RandomBot",
+        "plural": "RandomBots",
+        "about": BOT_KINDS["random"][1],
+        "autoplay": "RandomBot",
+    }
     # make_bots seeds RandomBots exactly as random_bots does.
     states = [b.rng.bit_generator.state for b in game.bots]
     assert states == [b.rng.bit_generator.state for b in random_bots(4, 6)]
@@ -760,7 +769,13 @@ def test_the_bots_are_randombots_unless_you_choose():
 def test_greedybots_are_seeded_the_same_way():
     game = HumanGame(4, bots="greedy")
     assert all(isinstance(b, GreedyBot) for b in game.bots)
-    assert view(game)["bots"] == {"kind": "greedy", "name": "GreedyBot", "about": BOT_KINDS["greedy"][1]}
+    assert view(game)["bots"] == {
+        "kind": "greedy",
+        "name": "GreedyBot",
+        "plural": "GreedyBots",
+        "about": BOT_KINDS["greedy"][1],
+        "autoplay": "GreedyBot",
+    }
     assert [b.rng.bit_generator.state for b in game.bots] == [b.rng.bit_generator.state for b in random_bots(4, 6)]
 
 
@@ -808,7 +823,7 @@ def test_javascripts_null_means_a_bot_of_the_same_kind(monkeypatch):
     assert game.autoplay_kind == "greedy"
 
 
-@pytest.mark.parametrize("bots", ["random", "greedy", "heuristic"])
+@pytest.mark.parametrize("bots", ["random", "greedy", "heuristic", "mixed"])
 def test_check_mode_game_matches_seed_result(bots):
     """The game scripts/check_browser.py compares: a RandomBot in seat 0
     against five bots, through the page's JSON interface, is the game
@@ -823,6 +838,71 @@ def test_check_mode_game_matches_seed_result(bots):
 def test_unknown_bots_are_refused():
     with pytest.raises(ValueError, match="unknown bots 'clever'"):
         HumanGame(0, bots="clever")
+
+
+# ---- Mixed personalities ------------------------------------------------------------
+
+
+def label(kind):
+    return PERSONALITIES[kind.removeprefix("heuristic_")].label
+
+
+@pytest.mark.parametrize("seed, seat", [(0, 0), (5, 3)])
+def test_mixed_personalities_sit_one_in_each_bot_seat_in_an_order_set_by_the_deal(seed, seat):
+    game = HumanGame(seed, human_seat=seat, bots="mixed")
+    order = personality_order(seed)
+    assert sorted(order) == sorted(f"heuristic_{name}" for name in PERSONALITIES)
+    others = [b for p, b in enumerate(game.bots) if p != seat]
+    assert all(isinstance(b, HeuristicBot) for b in game.bots)
+    assert [b.name for b in others] == [label(kind) for kind in order]
+    assert [b.weights for b in others] == [load_personality(kind.removeprefix("heuristic_")) for kind in order]
+    # The bot that plays your seat when you ask is a HeuristicBot with DEFAULT weights.
+    assert game.bots[seat].name is None and game.bots[seat].weights == DEFAULT
+    assert game.autoplay_kind == "heuristic"
+    # Every seat is seeded as at any other table.
+    assert [b.rng.bit_generator.state for b in game.bots] == [b.rng.bit_generator.state for b in random_bots(seed, 6)]
+
+
+def test_the_seat_order_comes_from_the_deal_and_takes_no_random_numbers_from_the_game():
+    assert personality_order(3) == personality_order(3)
+    assert len({tuple(personality_order(s)) for s in range(30)}) >= 20  # it really does change with the deal
+    mixed, heuristic = HumanGame(7, bots="mixed"), HumanGame(7, bots="heuristic")
+    assert mixed.state.to_json() == heuristic.state.to_json()
+    assert mixed.rng.bit_generator.state == heuristic.rng.bit_generator.state
+
+
+def test_mixed_personalities_are_labelled_and_the_log_names_each_bot():
+    game = HumanGame(0, bots="mixed")
+    order = personality_order(0)
+    v = view(game)
+    you = v["players"][0]
+    assert (you["name"], you["short"], you["bot"], you["style"], you["ai"]) == ("You", "You", None, None, False)
+    for p, kind in zip(range(1, 6), order):
+        player = v["players"][p]
+        assert player["name"] == f"Bot {p} ({label(kind)})" and player["short"] == f"Bot {p}"
+        assert player["style"] == label(kind) and player["bot"] == f"HeuristicBot ({label(kind)})" and player["ai"]
+    assert v["bots"] == {
+        "kind": "mixed",
+        "name": "HeuristicBot",
+        "plural": "mixed personalities",
+        "about": bridge.MIXED_ABOUT,
+        "autoplay": "HeuristicBot",
+    }
+    assert all(p.label in bridge.MIXED_ABOUT for p in PERSONALITIES.values())
+    opening = json.loads(game.start())
+    first = opening["view"]["current_player"]
+    if first != 0:
+        assert opening["events"][0]["text"].startswith(f"Round 1: Bot {first} ({v['players'][first]['style']})'s turn")
+    log = json.loads(game.log())
+    assert log["players"] == ["human"] + [f"HeuristicBot ({label(kind)})" for kind in order]
+
+
+def test_a_whole_game_against_mixed_personalities_and_its_log_replays():
+    game = autoplay_game(1, bots="mixed")  # HeuristicBot (DEFAULT) plays your seat
+    v = view(game)
+    assert v["over"] is True and game.autoplay_moves > 0
+    check = check_log(json.loads(game.log()))
+    assert check["same_state"] and check["same_result"]
 
 
 # ---- The game log -----------------------------------------------------------------

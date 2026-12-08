@@ -15,19 +15,22 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 934 tests.
+players (6-player free-for-all by default) in `engine/`. There are 984 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
 [Pyodide](https://pyodide.org) and plays exactly the same games there as in
 Python (below), and you can play a whole game on the map against five AI bots
-(random bots, GreedyBots or HeuristicBots). See
+(random bots, GreedyBots, HeuristicBots or the five personalities, one
+each). See
 [`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
-M4, baselines and evaluation, is under way. `GreedyBot`, a tournament script,
-`HeuristicBot` and `TurtleBot` are done (results below): HeuristicBot is the
-bot that evolution will tune in M5, with hand-set weights for now, retuned
-after my own game against it (below).
+M4, baselines and evaluation, is done: `GreedyBot`, `TurtleBot`,
+`HeuristicBot` (the bot that evolution will tune in M5, with hand-set
+weights for now, retuned after my own game against it) and five
+personalities built on it, plus a tournament script, style numbers for each
+bot and a league of mixed tables with ratings (results below). The page can
+play any of them, or all five personalities at once.
 
 ## Running it
 
@@ -41,12 +44,16 @@ python scripts/random_games.py        # 10,000 random games: checks for errors, 
 python eval/tournament.py --candidate greedy --field random --seeds 1000   # one bot v five, 6,000 games
 python eval/tournament.py --candidate heuristic --field greedy --seeds 1000
 python eval/tournament.py --candidate turtle --field heuristic --seeds 1000
+python eval/style.py --field heuristic --seeds 150    # DEFAULT and each personality v 5 DEFAULT: the style table
+python eval/league.py --seeds 504                     # mixed tables: all 84 lineups of 9 bots, 6 times, with ratings
 ```
 
+Batches of games use 6 worker processes unless you add `--workers N`.
 Besides wins, every tournament reports what happened at the table
 (`eval/table_stats.py`): continent bonuses broken per game and per 10
 rounds, how many turns a continent hold paid its bonus, and the share of
-attacks made while a runaway leader was ahead that went at the leader.
+attacks made while a runaway leader was ahead that went at the leader. It
+also gives the candidate's style numbers (`eval/style.py`, below).
 
 To play in your browser, start the local server:
 
@@ -57,8 +64,10 @@ python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop
 Then open:
 
 - http://127.0.0.1:8000 to play: you are red, against five AI bots (add
-  `?seed=7` for deal 7). The **Bots** menu, or `?bots=greedy` or
-  `?bots=heuristic`, swaps the random bots for GreedyBots or HeuristicBots;
+  `?seed=7` for deal 7). The **Bots** menu, or `?bots=greedy`,
+  `?bots=heuristic` or `?bots=mixed`, swaps the random bots for GreedyBots,
+  HeuristicBots or **mixed personalities**: the five personalities, one
+  each, labelled like "Bot 2 (Turtle)", in a seat order set by the deal;
 - http://127.0.0.1:8000/calibrate.html to place the markers: click each
   territory in turn, then save `web/map.json`.
 
@@ -94,7 +103,8 @@ captured territory flashes in its new owner's colour, and a knockout gets a
 banner. Untick it, or add `?animations=0`, to turn them off.
 
 The bots move one move at a time; **Bot speed** sets the delay. **Let a bot
-play my seat** hands your seat to a bot of the kind you're playing against.
+play my seat** hands your seat to a bot of the kind you're playing against
+(a DEFAULT HeuristicBot with mixed personalities).
 At the end the page shows the finishing order and a **Download game log
 (JSON)** button. The log holds
 the deal, the rules and every move, and replays exactly:
@@ -126,7 +136,7 @@ To check the page against Python without opening a browser yourself:
 ```bash
 python scripts/seed_result.py 7       # game 7's winner and finishing order, in Python
 python scripts/check_browser.py       # plays the page in headless Chrome and compares
-python scripts/check_browser.py --bots heuristic   # the same against HeuristicBots (or greedy)
+python scripts/check_browser.py --bots heuristic   # the same against HeuristicBots (or greedy, or mixed)
 ```
 
 ## Same game in the browser
@@ -177,7 +187,7 @@ come out the same on any computer.
 
 ## Bots and results
 
-Four bots so far, all in `bots/`:
+Four kinds of bot so far, all in `bots/`, plus five personalities:
 
 - **`RandomBot`** picks a random legal move.
 - **`GreedyBot`** follows a few fixed rules. It trades whenever it can,
@@ -226,6 +236,18 @@ Four bots so far, all in `bots/`:
   leader's biggest stack and doesn't leave weak players holding cards for
   the leader to knock out. The weights were chosen on other seeds (10000
   and up) than the ones reported below.
+- **Five personalities** (`bots/personalities.py`) are HeuristicBots that
+  play in recognisable styles, so the tables bots train and are tested at
+  are varied. Each is `DEFAULT` with a few weights changed, a change you can
+  say in one line, and ships as a JSON file in `models/personalities/`:
+
+  | Personality | In one line | Weights changed from `DEFAULT` |
+  |---|---|---|
+  | Aggressive | Attacks a lot: a lower bar for attacking, and less worry about losses and thin borders. | `attack` −1.6 → −1.1, `expected_losses` −4 → −3, `thin_after` −1 → −0.5 |
+  | Turtle | Stacks and guards its continents, and attacks only at great odds. | `attack` −1.6 → −1.8, `expected_losses` −4 → −8, `thin_after` −1 → −1.5, `stack` 1 → 2, `defend_continent` 3 → 6, `border_exposure` −0.3 → −0.8 |
+  | Good neighbour | Tit-for-tat: keeps truces and leaves bonuses alone while others do, hits back hard and holds a grudge. | `truce_partner` −0.3 → −1.2, `bonus_truce` −1.5 → −2.5, `hit_back` 0.25 → 0.6, `grudge` 0.15 → 0.6, `ongoing_war` 0.1 → 0.3 |
+  | Leader-basher | Goes after whoever is ahead or closest to winning, joins in when others do, and won't play kingmaker. | `leader_gap` 1 → 2, `target_closeness` 0.5 → 1.5, `join_in` 0.3 → 1, `kingmaking` −0.5 → −1.5 |
+  | Opportunist | Hunts weak players holding cards and knockout chains, whoever that helps. | `prey` 0.4 → 3, `knockout` 0.4 → 1.5, `knockout_cards` 0.8 → 3, `leaves_prey` −1.5 → 0, `kingmaking` −0.5 → 0 |
 
 `eval/tournament.py` plays **one bot against five copies of another**. For
 every seed the bot plays six games, one from each seat, all from the same
@@ -351,18 +373,129 @@ What changed:
   Long games are fine: in strong FFA play games stalemate until someone
   picks a kingmaker.
 
+### Personalities, style numbers and a league (M4 step 4)
+
+The five personalities (above) are there to make tables varied, so that
+playing socially matters. Two new tools measure them:
+
+- **Style numbers** (`eval/style.py`) say how a bot plays, not just whether
+  it wins: attacks per turn (each territory attacked counts once a turn),
+  the average blitz win chance of its attacks, armies lost per territory
+  taken, its **leader ratio** (how often it attacks the leader compared
+  with the leader's share of the targets it could attack: 1 is no
+  preference), the share of its attacks on **truce partners** (a shared
+  border quiet for 4 turns), how often it **hits back** within a round at a
+  player who attacked it, bonus breaks, rounds holding a continent and
+  knockouts per game, plus finishing position, rounds a game and draws.
+  Every tournament now records them for its candidate.
+- **A league** (`eval/league.py`) seats six *different* bots from a pool of
+  nine at every table (RandomBot, GreedyBot, TurtleBot, DEFAULT and the five
+  personalities). It goes through all 84 ways of choosing six of the nine in
+  turn, rotating each lineup through every seat of the deal and seeding the
+  games as the tournament does, so every bot meets every other bot at 35 of
+  every 84 tables. Besides win rates and finishing positions it fits a
+  **rating** from who finished above whom at each table (15 pairs a game; a
+  Bradley-Terry model on the Elo scale, DEFAULT fixed at 1500, so a bot 100
+  points higher finishes above DEFAULT 64% of the time). Its 95% intervals
+  come from resampling the seeds.
+
+The personalities' weights were chosen on tuning seeds 10000 to 10079
+(about 22 minutes of games); everything below uses other seeds, from 0.
+These runs took **19 minutes** on 6 worker processes: 4.4 against
+GreedyBots, 8.2 against DEFAULT and 6.8 for the league.
+
+**Style, each bot against five DEFAULT HeuristicBots** (seeds 0 to 149, 900
+games each, from all six seats):
+
+| Bot | Attacks a turn | Win chance | Lost per capture | Leader ratio | On truce partners | Hits back | Bonus breaks | Rounds holding | Knockouts | Position | Rounds | Draws |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| DEFAULT | 2.87 | 98% | 0.87 | 1.25 | 7.7% | 65% | 10.2 | 17.7 | 0.81 | 3.45 | 53.7 | 0.6% |
+| Aggressive | **3.16** | 97% | 0.64 | 1.27 | 9.4% | 63% | 3.0 | 3.1 | 0.13 | 5.38 | 47.0 | 0.4% |
+| Turtle | **2.28** | **99%** | 1.00 | 1.21 | 7.0% | 63% | 13.8 | **35.8** | 1.37 | 2.20 | 66.1 | 2.7% |
+| Good neighbour | 2.59 | 97% | 0.82 | 1.02 | **4.0%** | **71%** | **5.3** | 12.2 | 0.61 | 4.13 | 49.5 | 2.1% |
+| Leader-basher | 2.78 | 98% | 0.80 | **1.59** | 9.8% | 60% | 8.0 | 10.5 | 0.36 | 4.45 | 52.7 | 0.2% |
+| Opportunist | 3.03 | 98% | 0.87 | 1.17 | 7.8% | 65% | 8.1 | 13.5 | 1.11 | 3.39 | 46.1 | 0.7% |
+
+Bonus breaks, rounds holding a continent and knockouts are per game, so a
+bot knocked out early has fewer of everything.
+
+**One personality against five of a field bot** (seats rotated; seeds 0 to
+499 against GreedyBots, 3,000 games each; seeds 0 to 149 against DEFAULT,
+900 games each):
+
+| Bot | v 5 GreedyBots: win rate (95% CI) | Position | Draws | v 5 DEFAULT: win rate (95% CI) | Position | Draws |
+|---|---|---|---|---|---|---|
+| DEFAULT | 56.1% (54.4% to 57.9%) | 2.27 | 0 | 14.2% (12.1% to 16.7%) | 3.45 | 5 (0.6%) |
+| Aggressive | 39.4% (37.7% to 41.2%) | 2.94 | 0 | **0.7%** (0.3% to 1.4%) | 5.38 | 4 (0.4%) |
+| Turtle | 47.1% (45.4% to 48.9%) | 2.38 | 22 (0.7%) | **45.6%** (42.3% to 48.8%) | **2.20** | 24 (2.7%) |
+| Good neighbour | 42.3% (40.6% to 44.1%) | 2.76 | 9 (0.3%) | 8.8% (7.1% to 10.8%) | 4.13 | 19 (2.1%) |
+| Leader-basher | 48.7% (46.9% to 50.5%) | 2.67 | 1 (0.0%) | 5.6% (4.2% to 7.2%) | 4.45 | 2 (0.2%) |
+| Opportunist | 53.3% (51.5% to 55.0%) | 2.30 | 0 | 16.3% (14.1% to 18.9%) | 3.39 | 6 (0.7%) |
+
+Chance is 16.7% and position 3.5. The DEFAULT mirror's 14.2% is a little
+under chance on these 900 games; on 6,000 games (above) it's 16.3%.
+
+**The league** (seeds 0 to 503: all 84 lineups six times, 3,024 games, each
+bot at 2,016 of them; 213 draws, 47.6 rounds a game):
+
+| Bot | Games | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rating (95% CI) |
+|---|---|---|---|---|---|---|
+| Turtle (personality) | 2,016 | 807 | **40.0%** (37.9% to 42.2%) | 178 | **2.15** (2.09 to 2.21) | **1604** (1588 to 1621) |
+| TurtleBot | 2,016 | 328 | 16.3% (14.7% to 17.9%) | 195 | 2.48 (2.43 to 2.54) | 1547 (1531 to 1563) |
+| Opportunist | 2,016 | 486 | 24.1% (22.3% to 26.0%) | 121 | 2.71 (2.65 to 2.77) | 1510 (1492 to 1526) |
+| DEFAULT | 2,016 | 537 | 26.6% (24.8% to 28.6%) | 129 | 2.77 (2.71 to 2.84) | 1500 (fixed) |
+| Good neighbour | 2,016 | 259 | 12.8% (11.5% to 14.4%) | 123 | 3.32 (3.26 to 3.39) | 1414 (1400 to 1430) |
+| Leader-basher | 2,016 | 291 | 14.4% (13.0% to 16.0%) | 136 | 3.51 (3.45 to 3.58) | 1385 (1369 to 1400) |
+| Aggressive | 2,016 | 90 | 4.5% (3.6% to 5.5%) | 130 | 4.28 (4.22 to 4.33) | 1261 (1245 to 1277) |
+| GreedyBot | 2,016 | 13 | 0.6% (0.4% to 1.1%) | 123 | 4.61 (4.56 to 4.67) | 1200 (1182 to 1218) |
+| RandomBot | 2,016 | 0 | 0% (0% to 0.2%) | 143 | 5.66 (5.62 to 5.70) | 929 (903 to 951) |
+
+What it shows:
+
+- **Each personality plays its style.** Against the same five DEFAULT bots,
+  Aggressive attacks 10% more a turn (and 19% more against GreedyBots), at
+  slightly worse odds. The Turtle attacks a fifth less, at the best odds,
+  and holds a continent for twice as many rounds. The Good neighbour attacks truce
+  partners half as often, hits back most and breaks half as many bonuses.
+  The Leader-basher's leader ratio is 1.59 against DEFAULT's 1.25. The
+  Opportunist knocks out a third more players than DEFAULT (1.11 a game
+  against 0.81) in the shortest games, and the most of any bot in the
+  league (1.51 a game).
+- **Careful play beats DEFAULT by a wide margin.** The Turtle personality
+  (DEFAULT with a higher bar for attacking, twice the weight on losses, on
+  stacking and on guarding its continents) wins 45.6% of its games against
+  five DEFAULT bots, nearly three times its share, and tops the league. It's
+  the strategy that beat the HeuristicBots in my own game, played with
+  HeuristicBot's judgement, and it says DEFAULT's hand-set weights are far
+  from the best: there's a lot for evolution (M5) to find.
+- **Aggression is punished.** Every version of Aggressive I tried that
+  lowered the bar for attacking won 0% to 3% against five DEFAULT bots,
+  which hit back and hold grudges. It still wins 39% against GreedyBots,
+  which don't.
+- **Being nice doesn't pay on its own.** The Good neighbour and the
+  Leader-basher both play for the table (keeping truces, stopping the
+  leader) and win less than their share, against DEFAULT and in the league:
+  the others profit from the fights they pick. That's the classic
+  leader-basher's dilemma.
+- **TurtleBot survives but seldom wins**: second-best finishing position in
+  the league (2.48), but a 16.3% win rate.
+- **Turtles together stall.** 7% of league games were 200-round draws:
+  12.8% of the games with both TurtleBot and the Turtle personality at the
+  table, 4.5% with TurtleBot alone, 2.2% with the Turtle alone and 0.4% with
+  neither.
+
 ## How it's organised
 
 | Folder | What's in it |
 |---|---|
 | `engine/` | The game rules, in pure Python and numpy, so the same code runs in training, tests and the browser (through Pyodide) |
-| `bots/` | Players: random, greedy, turtle, heuristic (to be evolved) and later neural |
+| `bots/` | Players: random, greedy, turtle, heuristic (to be evolved) with five personalities, and later neural |
 | `training/` | Evolution and self-play training scripts |
-| `eval/` | Tournaments: win rates with confidence intervals, plus bonus breaks, continent holds and attacks on a runaway leader |
+| `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings: win rates with confidence intervals, bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
 | `tests/` | A pytest test for every rule |
 | `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
 | `scripts/` | Helper scripts: building and serving the web page, checking it in Chrome, replaying game logs |
-| `models/` | Small, final trained models that the web page uses |
+| `models/` | Small, final models that the web page uses: the personalities' weights now, evolved weights later |
 
 ## Speed
 
@@ -430,6 +563,19 @@ take 10 to 30 ms to build: one such game took over a minute. Since M4 step
 stops once every battle has ended instead of running through empty steps
 (bit-for-bit the same table). Such a game now takes about 20 seconds. Real
 battles still use the exact table for the real numbers.
+
+**Six worker processes.** On my Mac, batches of games use at most 6
+worker processes (every core makes it too hot), so since 2026-12-08 that's
+the default in `eval/tournament.py`, `eval/league.py`, `eval/style.py` and
+`scripts/random_games.py` (`--workers` changes it). Results never depend on
+the number. Games are now handed out one at a time, so a long stalemate
+can't hold up the end of a run. Tournaments and the league also count table
+stats and style numbers in every game. That costs about 11% in
+HeuristicBot games (98 against 110 microseconds a move) and about a third in
+GreedyBot games: in a tournament six GreedyBots now play 48 games a second
+on one core, against 82 before. A game played without them (`play_game`
+with no watchers, as training will) is as fast as before. The league plays
+7.5 games a second on 6 workers.
 
 In the browser, the same Python runs at about half the speed it does on the
 Mac. Both sides

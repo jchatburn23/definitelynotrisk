@@ -28,15 +28,16 @@
    continent's marker), worked out here from web/map.json with app.js's
    sizes, must be what the page worked out (``expected_outlines``).
 6. Prints moves per second in the browser and on this machine, and saves
-   everything to runs/browser_check.json (runs/browser_check-greedy.json
-   and runs/browser_check-heuristic.json for the other bots).
+   everything to runs/browser_check.json (runs/browser_check-greedy.json,
+   runs/browser_check-heuristic.json and runs/browser_check-mixed.json for
+   the other bots).
 
 Needs Google Chrome and an internet connection (Pyodide comes from the
 jsDelivr CDN). Run it from the project folder:
 
     python scripts/check_browser.py                    # deal 0, RandomBots
     python scripts/check_browser.py --seed 7
-    python scripts/check_browser.py --bots greedy      # or --bots heuristic
+    python scripts/check_browser.py --bots greedy      # or heuristic, or mixed
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(WEB))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from bridge import BOT_KINDS, HumanGame, autoplay_game, check_log, log_digest, speed_test, versions  # noqa: E402
+from bridge import TABLE_KINDS, HumanGame, autoplay_game, check_log, log_digest, speed_test, versions  # noqa: E402
 from build_web import build  # noqa: E402
 from seed_result import SPEED_FIRST_SEED, SPEED_GAMES, seed_result  # noqa: E402
 from serve_local import make_server  # noqa: E402
@@ -216,7 +217,7 @@ def check_normal_play(base: str, seed: int, chrome: str, timeout: float) -> dict
     """Open the page normally for each kind of bot and compare its opening
     with Python's. Returns {kind: {"browser", "python", "same"}}."""
     found = {}
-    for kind in BOT_KINDS:
+    for kind in TABLE_KINDS:
         bots = "" if kind == "random" else f"&bots={kind}"
         url = f"{base}/?seed={seed}{bots}"
         print(f"Opening {url} for normal play…", flush=True)
@@ -232,7 +233,7 @@ def check_normal_play(base: str, seed: int, chrome: str, timeout: float) -> dict
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=0, help="the deal to play and compare (default 0)")
-    parser.add_argument("--bots", default="random", choices=BOT_KINDS, help="the bots in the other five seats (default random)")
+    parser.add_argument("--bots", default="random", choices=TABLE_KINDS, help="the bots in the other five seats (default random)")
     parser.add_argument("--chrome", default=CHROME, help="path to Google Chrome")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for the page (default 300)")
     parser.add_argument("--out", type=Path, help="where to save the result (default runs/browser_check.json, "

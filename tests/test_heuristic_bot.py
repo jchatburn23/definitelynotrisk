@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 import pytest
-from positions import T, board, scramble, share_out
+from positions import T, board, is_legal, scramble, share_out
 
 import eval.tournament as tournament
 from bots.features import FEATURE_GROUPS, FEATURE_NAMES, board_stats
@@ -54,20 +54,6 @@ def moves(seed, kinds="hhhhhh", rules=RuleSet()):
         for observe in watching:
             observe(state, action, after)
         state = after
-
-
-def is_legal(state, action) -> bool:
-    """One of ``legal_actions``, or the first half of a split placement:
-    some of the armies on a territory the player owns (step() accepts any
-    number from 1 to all; legal_actions lists only 1 and all)."""
-    if action in legal_actions(state):
-        return True
-    return (
-        isinstance(action, Place)
-        and state.phase == "reinforce"
-        and state.owners[action.territory] == state.current_player
-        and 1 <= action.armies < state.armies_to_place
-    )
 
 
 GAMES = [
@@ -308,7 +294,13 @@ def test_the_web_bridge_shows_every_move_to_every_bot_and_its_log_replays():
     assert all(isinstance(b, HeuristicBot) for b in game.bots)
     assert all(b.memory.moves_seen == len(game.actions) for b in game.bots)  # the human's seat's bot too
     v = json.loads(game.view())
-    assert v["over"] and v["bots"] == {"kind": "heuristic", "name": "HeuristicBot", "about": BOT_KINDS["heuristic"][1]}
+    assert v["over"] and v["bots"] == {
+        "kind": "heuristic",
+        "name": "HeuristicBot",
+        "plural": "HeuristicBots",
+        "about": BOT_KINDS["heuristic"][1],
+        "autoplay": "HeuristicBot",
+    }
     log = json.loads(game.log())
     assert log["players"] == ["human" if p == 1 else "HeuristicBot" for p in range(6)]
     check = check_log(log)

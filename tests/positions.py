@@ -1,8 +1,10 @@
-"""Hand-made positions and helpers shared by the HeuristicBot tests
-(test_memory.py, test_features.py, test_heuristic_bot.py)."""
+"""Hand-made positions and helpers shared by the bot tests
+(test_memory.py, test_features.py, test_heuristic_bot.py, test_style.py,
+test_personalities.py, ...)."""
 
 import numpy as np
 
+from engine.actions import Place, legal_actions
 from engine.game import new_game, step
 from engine.map_classic import TERRITORY_INDEX as T
 from engine.rules import RuleSet
@@ -71,3 +73,17 @@ def watched_step(state, action, rng, *watchers):
     for watcher in watchers:
         watcher.observe(state, action, after)
     return after
+
+
+def is_legal(state, action) -> bool:
+    """One of ``legal_actions``, or the first half of a split placement:
+    some of the armies on a territory the player owns (step() accepts any
+    number from 1 to all; legal_actions lists only 1 and all)."""
+    if action in legal_actions(state):
+        return True
+    return (
+        isinstance(action, Place)
+        and state.phase == "reinforce"
+        and state.owners[action.territory] == state.current_player
+        and 1 <= action.armies < state.armies_to_place
+    )
