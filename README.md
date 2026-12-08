@@ -48,7 +48,8 @@ python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop
 Then open:
 
 - http://127.0.0.1:8000 to play: you are red, against five AI bots (add
-  `?seed=7` for deal 7);
+  `?seed=7` for deal 7). The **Bots** menu, or `?bots=greedy`, swaps the
+  random bots for GreedyBots;
 - http://127.0.0.1:8000/calibrate.html to place the markers: click each
   territory in turn, then save `web/map.json`.
 

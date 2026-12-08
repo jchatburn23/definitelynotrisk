@@ -7,18 +7,20 @@ It never decides a rule: every move goes through ``engine.game.step``
 (CLAUDE.md ground rule 1), and everything the page may offer comes from
 ``legal_actions`` and the other engine functions.
 
-- ``HumanGame(seed, human_seat=0)``: you against five RandomBots. Every
-  method returns a JSON string.
+- ``HumanGame(seed, human_seat=0, bots="random")``: you against five
+  bots, RandomBots or GreedyBots (``BOT_KINDS``). Every method returns a
+  JSON string.
 - ``replay_log(log)`` and ``check_log(log)``: replay a downloaded game log
   (scripts/replay_log.py uses them).
 - ``autoplay_game(seed)``: a whole HumanGame played through its JSON
-  interface, with a RandomBot in the human's seat. The page's check mode
-  does the same in the browser (scripts/check_browser.py).
+  interface, with a bot in the human's seat. The page's check mode does the
+  same in the browser (scripts/check_browser.py).
 - ``speed_test(first_seed, games)``: times random games for the page.
 
 Seeding is the same everywhere: the engine's rng is ``default_rng(seed)`` and
-the bots come from ``random_bots(seed, 6)``. So a HumanGame whose human seat
-is autoplayed by its RandomBot is exactly game ``seed`` of
+the bot in seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(6)``, as
+in ``random_bots(seed, 6)``. So a HumanGame of RandomBots whose human seat is
+autoplayed by its RandomBot is exactly game ``seed`` of
 scripts/random_games.py and scripts/seed_result.py.
 """
 
@@ -32,7 +34,8 @@ import time
 
 import numpy as np
 
-from bots.random_bot import random_bots
+from bots.greedy_bot import GreedyBot
+from bots.random_bot import RandomBot, random_bots
 from engine import battle
 from engine.actions import (
     Attack,
@@ -83,6 +86,22 @@ from engine.map_classic import (
 from engine.rules import RuleSet
 from engine.state import GameState
 
+#: The bots the page can play against: name -> (class, what the page says about it).
+BOT_KINDS = {
+    "random": (RandomBot, "RandomBots, which pick random legal moves"),
+    "greedy": (GreedyBot, "GreedyBots, which follow a few simple greedy rules"),
+}
+
+
+def make_bots(seed: int, n: int, kind: str = "random") -> list:
+    """``n`` bots of one kind for game ``seed``, seeded like ``random_bots``:
+    seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(n)``."""
+    if kind not in BOT_KINDS:
+        raise ValueError(f"unknown bots {kind!r} (known: {', '.join(BOT_KINDS)})")
+    cls = BOT_KINDS[kind][0]
+    return [cls(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(n)]
+
+
 #: Identifies a game log file; bump LOG_VERSION when its layout changes.
 LOG_FORMAT = "definitelynotrisk game log"
 LOG_VERSION = 1
@@ -124,11 +143,12 @@ def territories() -> str:
 
 
 class HumanGame:
-    """One human against five RandomBots, for the game page.
+    """One human against five bots, for the game page.
 
-    Seat ``human_seat`` is the human; every other seat is a RandomBot, an AI,
-    and the page says so (ground rule 7). The engine's rng is
-    ``default_rng(seed)`` and the bots come from ``random_bots(seed, 6)``.
+    Seat ``human_seat`` is the human; every other seat is a bot of the kind
+    ``bots`` names in ``BOT_KINDS`` (RandomBot by default), an AI, and the
+    page says so (ground rule 7). The engine's rng is ``default_rng(seed)``
+    and the bots come from ``make_bots(seed, 6, bots)``.
 
     The page asks for ``view()``, which holds everything it shows and every
     move it may offer, all worked out by the engine. It sends the human's
@@ -138,13 +158,13 @@ class HumanGame:
     nothing and comes back with the reason. ``bot_step()`` makes the next bot
     move. Every method returns a JSON string.
 
-    ``autoplay_action()`` asks the RandomBot for the human's seat what it
-    would do. The page uses it for "let a bot play for me" and for its check
-    mode. If it makes every human move, the game is exactly game ``seed`` of
-    scripts/random_games.py.
+    ``autoplay_action()`` asks the bot for the human's seat (of the same
+    kind) what it would do. The page uses it for "let a bot play for me" and
+    for its check mode. With RandomBots, if it makes every human move, the
+    game is exactly game ``seed`` of scripts/random_games.py.
     """
 
-    def __init__(self, seed: int, human_seat: int = 0) -> None:
+    def __init__(self, seed: int, human_seat: int = 0, bots: str = "random") -> None:
         self.rules = RuleSet()
         n = self.rules.num_players
         if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
@@ -153,7 +173,9 @@ class HumanGame:
             raise ValueError(f"the human's seat must be 0 to {n - 1}, not {human_seat!r}")
         self.seed = seed
         self.human_seat = human_seat
-        self.bots = random_bots(seed, n)  # bots[human_seat] only plays when autoplay asks it to
+        self.bot_kind = bots
+        self.bots = make_bots(seed, n, bots)  # bots[human_seat] only plays when autoplay asks it to
+        self.bot_name = type(self.bots[0]).__name__
         self.rng = np.random.default_rng(seed)
         self.state = new_game(self.rules, self.rng)
         self.actions: list[dict] = []  # {"seat", "action"} for every move, in order: the game log
@@ -201,7 +223,7 @@ class HumanGame:
         return json.dumps({"ok": True, "events": events, "view": self._view()})
 
     def autoplay_action(self) -> str:
-        """The move the human's seat's RandomBot picks now, as
+        """The move the human's seat's bot picks now, as
         ``{"ok": true, "action": {...}}``. Send it to ``act()`` to play it."""
         state = self.state
         if is_terminal(state) or state.current_player != self.human_seat:
@@ -307,6 +329,7 @@ class HumanGame:
         return {
             "seed": self.seed,
             "human_seat": self.human_seat,
+            "bots": {"kind": self.bot_kind, "name": self.bot_name, "about": BOT_KINDS[self.bot_kind][1]},
             "players": players,
             "turn_order": list(state.turn_order),
             "current_player": state.current_player,
@@ -530,7 +553,7 @@ class HumanGame:
             "seed": self.seed,
             "engine_rng": "numpy.random.default_rng(seed)",
             "human_seat": self.human_seat,
-            "players": ["human" if p == self.human_seat else "RandomBot" for p in range(state.num_players)],
+            "players": ["human" if p == self.human_seat else self.bot_name for p in range(state.num_players)],
             "autoplay_moves": self.autoplay_moves,
             "rules": dataclasses.asdict(self.rules),
             "actions": self.actions,
@@ -613,11 +636,11 @@ def check_log(log: dict) -> dict:
     }
 
 
-def autoplay_game(seed: int, human_seat: int = 0) -> HumanGame:
-    """Play a whole HumanGame through its JSON interface, with the RandomBot
-    for the human's seat choosing every human move: the same steps the
-    page's check mode takes in the browser."""
-    game = HumanGame(seed, human_seat)
+def autoplay_game(seed: int, human_seat: int = 0, bots: str = "random") -> HumanGame:
+    """Play a whole HumanGame through its JSON interface, with the bot for
+    the human's seat choosing every human move: the same steps the page's
+    check mode takes in the browser."""
+    game = HumanGame(seed, human_seat, bots)
     while not game.over():
         if game.your_turn():
             move = json.loads(game.autoplay_action())

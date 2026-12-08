@@ -1,4 +1,5 @@
-// Page logic for index.html (milestone M3): you against five AI bots.
+// Page logic for index.html (milestone M3): you against five AI bots
+// (RandomBots, or GreedyBots from the Bots menu or ?bots=greedy).
 //
 // web/bridge.py's HumanGame, running in Python through Pyodide, holds the
 // game. This file shows its views on the map and sends your moves to it as
@@ -98,7 +99,7 @@ function swatch(seat) {
 // A player's colour and name, with an AI badge on every bot (ground rule 7).
 function playerTag(seat) {
   const p = view.players[seat];
-  return el("span", {}, swatch(seat), p.name, p.ai ? el("span", { class: "ai-badge", title: "An AI bot (RandomBot)" }, "AI") : null);
+  return el("span", {}, swatch(seat), p.name, p.ai ? el("span", { class: "ai-badge", title: `An AI bot (${view.bots.name})` }, "AI") : null);
 }
 
 function showNotice(...content) {
@@ -307,7 +308,7 @@ function renderAction() {
     fortify: fortifyPanel,
   }[view.phase](!canAct());
   if (autoplayOn()) {
-    parts.unshift(el("p", { class: "muted" }, "A RandomBot is playing your seat. Untick “Let a bot play my seat” to take over."));
+    parts.unshift(el("p", { class: "muted" }, `A ${view.bots.name} is playing your seat. Untick “Let a bot play my seat” to take over.`));
   }
   box.replaceChildren(...parts);
 }
@@ -800,9 +801,10 @@ function newGame(seed) {
   captured = new Set();
   $("log").replaceChildren();
   $("end").hidden = true;
-  game = python.bridge.HumanGame(seed, humanSeat);
+  game = python.bridge.HumanGame(seed, humanSeat, botsFromBox());
   applyReply(JSON.parse(game.start()));
-  document.title = `Strategy game: deal ${seed}`;
+  $("bot-about").textContent = view.bots.about;
+  document.title = `Strategy game: deal ${seed} v ${view.bots.name}s`;
   return runBots();
 }
 
@@ -990,6 +992,16 @@ function seedFromBox() {
   return seed;
 }
 
+// Which bots to play against, from the Bots menu; kept in the address too.
+function botsFromBox() {
+  const kind = $("bots").value;
+  const url = new URL(location.href);
+  if (kind === "random") url.searchParams.delete("bots");
+  else url.searchParams.set("bots", kind);
+  history.replaceState(null, "", url);
+  return kind;
+}
+
 $("new-game").addEventListener("click", () => {
   try {
     newGame(seedFromBox());
@@ -1027,6 +1039,7 @@ window.addEventListener("unhandledrejection", (e) => fail(e.reason instanceof Er
 
 humanSeat = wholeNumber(params.get("seat"), 0);
 $("seed").value = wholeNumber(params.get("seed"), 0);
+if ([...$("bots").options].some((o) => o.value === params.get("bots"))) $("bots").value = params.get("bots");
 
 (async () => {
   try {

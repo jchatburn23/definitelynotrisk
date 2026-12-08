@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!--
-  The game page (milestone M3): you against five AI bots (RandomBots), on the
+  The game page (milestone M3): you against five AI bots (RandomBots, or
+  GreedyBots with ?bots=greedy or the Bots menu), on the
   map. It loads Pyodide from a CDN and the engine and bots from web/py/ (made
   by scripts/build_web.py). web/bridge.py's HumanGame holds the game: this
   page shows its views and sends your moves as JSON. It never implements a
@@ -43,6 +44,7 @@
     .group { display: flex; gap: 8px; align-items: center; }
     .controls input[type="number"] { width: 5.5em; font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; }
     .controls input[type="range"] { width: 130px; }
+    .controls select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
     button { font: inherit; padding: 4px 12px; border: 1px solid var(--accent); border-radius: 6px;
              background: #fff; color: var(--accent); cursor: pointer; }
     button.primary { background: var(--accent); color: #fff; }
@@ -153,7 +155,7 @@
   <p class="lede">
     A Risk-style strategy game on the classic 42-territory map. You are
     <span class="swatch" style="background: var(--you)"></span><strong>red</strong>.
-    The other five players are <strong>AI bots</strong> (for now RandomBots, which pick random legal moves).
+    The other five players are <strong>AI bots</strong> (<span id="bot-about">RandomBots, which pick random legal moves</span>).
     The game runs in your browser, in Python, through <a href="https://pyodide.org">Pyodide</a>.
   </p>
 
@@ -161,6 +163,11 @@
     <div class="group">
       <label for="seed">Deal</label>
       <input id="seed" type="number" min="0" step="1" value="0">
+      <label for="bots">Bots</label>
+      <select id="bots">
+        <option value="random">RandomBot</option>
+        <option value="greedy">GreedyBot</option>
+      </select>
       <button id="new-game" disabled>New game</button>
     </div>
     <div class="group">

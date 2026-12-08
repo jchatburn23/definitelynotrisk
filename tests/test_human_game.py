@@ -12,22 +12,25 @@ import json
 import numpy as np
 import pytest
 
-from bots.random_bot import random_bots
+from bots.greedy_bot import GreedyBot
+from bots.random_bot import RandomBot, random_bots
 from engine import battle
 from engine import map_classic as m
 from engine.actions import Attack, fortify_moves, legal_actions, move_in_choices
 from engine.cards import valid_sets
-from engine.game import new_game, play_game
+from engine.game import new_game, play_game, winner
 from engine.rules import RuleSet
 from scripts import replay_log as replay_script
 from scripts.seed_result import seed_result
 from web.bridge import (
+    BOT_KINDS,
     LOG_FORMAT,
     HumanGame,
     ReplayError,
     autoplay_game,
     check_log,
     log_digest,
+    make_bots,
     replay_log,
 )
 
@@ -147,7 +150,7 @@ def test_the_view_hides_the_bots_cards_and_the_draw_pile():
     assert [p["cards"] for p in v["players"]] == [2, 0, 4, 0, 1, 0]
     assert not {"hands", "draw_pile", "sets_traded"} & set(v)
     assert set(v) == {
-        "seed", "human_seat", "players", "turn_order", "current_player", "your_turn", "bot_to_move", "phase",
+        "seed", "human_seat", "bots", "players", "turn_order", "current_player", "your_turn", "bot_to_move", "phase",
         "round", "max_rounds", "turn", "armies_to_place", "owners", "armies", "continents", "hand", "hand_sets",
         "set_values", "card_bonus", "must_trade_at", "dice_mode", "legal", "moves", "over", "result",
     }  # fmt: skip
@@ -660,6 +663,45 @@ def test_autoplay_game_matches_from_another_seat():
     game = autoplay_game(1, human_seat=3)
     assert game.state.phase == "game_over"
     assert view(game)["result"] == seed_result(1)
+
+
+# ---- Choosing the bots --------------------------------------------------------------
+
+
+def test_the_bots_are_randombots_unless_you_choose():
+    game = HumanGame(4)
+    assert all(isinstance(b, RandomBot) for b in game.bots)
+    assert view(game)["bots"] == {"kind": "random", "name": "RandomBot", "about": BOT_KINDS["random"][1]}
+    # make_bots seeds RandomBots exactly as random_bots does.
+    states = [b.rng.bit_generator.state for b in game.bots]
+    assert states == [b.rng.bit_generator.state for b in random_bots(4, 6)]
+
+
+def test_greedybots_are_seeded_the_same_way():
+    game = HumanGame(4, bots="greedy")
+    assert all(isinstance(b, GreedyBot) for b in game.bots)
+    assert view(game)["bots"] == {"kind": "greedy", "name": "GreedyBot", "about": BOT_KINDS["greedy"][1]}
+    assert [b.rng.bit_generator.state for b in game.bots] == [b.rng.bit_generator.state for b in random_bots(4, 6)]
+
+
+@pytest.mark.parametrize("seed, seat", [(0, 0), (3, 2)])
+def test_a_whole_game_against_greedybots_through_json_and_its_log_replays(seed, seat):
+    game = autoplay_game(seed, human_seat=seat, bots="greedy")
+    v = view(game)
+    assert v["over"] is True and v["bots"]["name"] == "GreedyBot"
+    log = json.loads(game.log())
+    assert log["players"] == ["human" if p == seat else "GreedyBot" for p in range(6)]
+    check = check_log(log)
+    assert check["same_state"] and check["same_result"]
+    # GreedyBot in every seat, through the page's interface, plays the same
+    # game as six GreedyBots playing directly.
+    state, moves = play_game(RuleSet(), make_bots(seed, 6, "greedy"), np.random.default_rng(seed))
+    assert v["result"]["winner"] == winner(state) and v["result"]["moves"] == moves
+
+
+def test_unknown_bots_are_refused():
+    with pytest.raises(ValueError, match="unknown bots 'clever'"):
+        HumanGame(0, bots="clever")
 
 
 # ---- The game log -----------------------------------------------------------------
