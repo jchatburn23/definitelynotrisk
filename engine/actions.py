@@ -49,7 +49,9 @@ class TradeCards(NamedTuple):
 
 
 class SkipTrade(NamedTuple):
-    """Don't trade (or stop trading) this turn. Not allowed holding 5+ cards."""
+    """Don't trade (or stop trading) at the start of a turn. Not allowed
+    holding 5+ cards. The forced trading after a knockout never offers it:
+    it stops by itself once the player holds fewer than 5 cards."""
 
 
 class Place(NamedTuple):

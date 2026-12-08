@@ -2,7 +2,8 @@
 
 1. Rebuilds web/py/ (scripts/build_web.py).
 2. Serves web/ on a free local port with scripts/serve_local.py and opens
-   the page in Google Chrome with no window, in check mode (?check=1). There
+   the page in Google Chrome with no window, in check mode (?check=1), with
+   the animations off (?animations=0), as nothing is watching. There
    a RandomBot chooses each of your moves through the whole game of deal
    SEED, and the page makes it the way you would: clicking the highlighted
    markers and the buttons and setting the sliders, which send the JSON moves
@@ -125,7 +126,7 @@ def main() -> None:
     build(ROOT)
     server = make_server(port=0, quiet=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_address[1]}/?seed={args.seed}&check=1"
+    url = f"http://127.0.0.1:{server.server_address[1]}/?seed={args.seed}&check=1&animations=0"
     print(f"Opening {url} in headless Chrome (Pyodide downloads from the CDN, so this needs the internet)…", flush=True)
     try:
         browser = run_page(url, args.chrome, args.timeout)
@@ -157,6 +158,7 @@ def main() -> None:
     batch_b, batch_p = browser["speed"]["results"], python["speed"]["results"]
     different = [b["seed"] for b, p in zip(batch_b, batch_p) if b != p]
     same_batch = len(batch_b) == len(batch_p) and not different
+    animations_off = browser.get("animations") is False
 
     def show(label, b, p):
         print(f"  {label:<21}{b:<38}{p}")
@@ -189,6 +191,7 @@ def main() -> None:
     print(f"Same results for all {len(batch_p)} batch games (seeds {SPEED_FIRST_SEED} to {SPEED_FIRST_SEED + SPEED_GAMES - 1}): "
           f"{'yes' if same_batch else 'NO, different seeds: ' + ', '.join(map(str, different))}")
     print(f"The browser runs at {s_b['moves_per_second'] / s_p['moves_per_second']:.0%} of this machine's speed.")
+    print(f"Played with the page's animations off: {'yes' if animations_off else 'NO'}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(
@@ -200,6 +203,7 @@ def main() -> None:
                 "same_log": same_log,
                 "log_replays": replays,
                 "same_batch": same_batch,
+                "animations_off": animations_off,
                 "browser": browser,
                 "python": python,
             },
@@ -209,7 +213,7 @@ def main() -> None:
     )
     out = args.out.resolve()
     print(f"Saved to {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")
-    if not (same_game and same_log and replays and same_batch):
+    if not (same_game and same_log and replays and same_batch and animations_off):
         raise SystemExit(1)
 
 

@@ -18,14 +18,15 @@ from engine.actions import (
     IllegalActionError,
     MoveIn,
     Place,
+    SkipFortify,
     SkipTrade,
     TradeCards,
     legal_actions,
     move_in_choices,
 )
 from engine.battle import DICE_MODES
-from engine.cards import set_value, valid_sets
-from engine.game import finishing_order, is_terminal, new_game, step, step_with_battle, winner
+from engine.cards import MUST_TRADE_AT, has_set, set_value, valid_sets
+from engine.game import finishing_order, is_knockout_trade, is_terminal, new_game, step, step_with_battle, winner
 from engine.rules import RuleSet
 from engine.state import GameState
 
@@ -331,31 +332,76 @@ def test_a_knocked_out_player_hands_over_their_cards():
     assert after.phase == "attack"  # 4 cards: no forced trade
 
 
-def test_exactly_5_cards_after_a_knockout_doesnt_force_a_trade():
-    state = capture(knockout_scene((), (0, 3, 6, 1, 4)))
-    assert checked_step(state, MoveIn(3), np.random.default_rng(0)).phase == "attack"
+# Card i shows symbol i % 3 (0 infantry, 1 cavalry, 2 artillery), so cards
+# 0-8 go I, C, A, I, C, A, I, C, A. Every hand here holds a set, and so does
+# what's left after the forced trades unless that's only 2 cards: so the only
+# reason not to trade is the rule.
+KNOCKOUT_HANDS = {
+    4: ((0, 1), (2, 3), 0),  # (attacker's cards, loser's cards, forced trades)
+    5: ((0, 1), (2, 3, 4), 1),
+    6: ((0, 1, 2), (3, 4, 5), 1),
+    9: ((0, 1, 2, 3), (4, 5, 6, 7, 8), 2),
+}
 
 
-def test_more_than_5_cards_after_a_knockout_forces_trades_then_attacking_resumes():
-    state = capture(knockout_scene((0, 3, 6), (1, 4, 7, 2, 5)))  # 8 cards
-    state = checked_step(state, MoveIn(3), np.random.default_rng(0))
-    assert state.phase == "trade" and state.armies_to_place == 0
-    assert SkipTrade() not in legal_actions(state)
-    with pytest.raises(IllegalActionError, match="must trade"):
-        step(state, SkipTrade(), np.random.default_rng(0))
+@pytest.mark.parametrize("held", KNOCKOUT_HANDS)
+def test_after_a_knockout_trading_is_forced_at_5_or_more_cards_and_only_then(held):
+    """Section 4.3: with 5 or more cards after a knockout you must trade, and
+    keep trading until you hold fewer than 5; then you place those armies and
+    carry on attacking. With fewer than 5 there's no trade, not even an
+    optional one, although the hand holds a set."""
+    attacker_cards, loser_cards, trades = KNOCKOUT_HANDS[held]
+    rng = np.random.default_rng(0)
+    state = checked_step(capture(knockout_scene(attacker_cards, loser_cards)), MoveIn(3), rng)
+    assert len(state.hands[0]) == held
     gained = 0
-    while state.phase == "trade":
-        held = len(state.hands[0])
-        action = TradeCards(valid_sets(state.hands[0])[0]) if held >= 5 else SkipTrade()
-        if isinstance(action, TradeCards):
-            gained += set_value(action.cards, state.rules, state.sets_traded)
-        state = checked_step(state, action, np.random.default_rng(0))
-    assert len(state.hands[0]) < 5
-    assert state.phase == "reinforce" and state.armies_to_place == gained > 0
-    while state.phase == "reinforce":
-        state = checked_step(state, legal_actions(state)[-1], np.random.default_rng(0))
+    for _ in range(trades):
+        hand = state.hands[0]
+        assert state.phase == "trade" and len(hand) >= 5
+        actions = legal_actions(state)
+        assert actions and all(isinstance(a, TradeCards) for a in actions)  # no SkipTrade
+        with pytest.raises(IllegalActionError, match="must trade"):
+            step(state, SkipTrade(), rng)
+        gained += set_value(actions[0].cards, state.rules, state.sets_traded)
+        state = checked_step(state, actions[0], rng)
+
+    hand = state.hands[0]
+    assert len(hand) < 5 and len(hand) == held - 3 * trades
+    assert has_set(hand) == (len(hand) >= 3)  # a set is left, but it can't be traded until next turn
+    if trades == 0:
+        assert state.phase == "attack" and state.armies_to_place == 0
+    else:
+        assert state.phase == "reinforce" and state.armies_to_place == gained > 0
+        assert all(isinstance(a, Place) for a in legal_actions(state))
+        while state.phase == "reinforce":
+            state = checked_step(state, legal_actions(state)[-1], rng)
     assert state.phase == "attack"
     assert any(isinstance(a, Attack) for a in legal_actions(state))
+    for action in [TradeCards(cards) for cards in valid_sets(hand)] + [SkipTrade()]:
+        with pytest.raises(IllegalActionError, match="isn't allowed in the attack phase"):
+            step(state, action, rng)
+
+
+def test_start_of_turn_trading_is_unchanged_after_a_knockout_turn():
+    """The turn after a knockout trade starts as usual: a set may be traded or
+    kept with fewer than 5 cards."""
+    rng = np.random.default_rng(0)
+    state = capture(knockout_scene((0, 1, 2), (3, 4, 5), n=3))  # 6 cards
+    state = checked_step(state, MoveIn(3), rng)
+    state = checked_step(state, legal_actions(state)[0], rng)  # forced: 3 left, still a set
+    assert state.phase == "reinforce"
+    # Play to the start of player 0's next turn, never trading.
+    while state.phase != "trade" or state.current_player != 0:
+        if state.phase == "reinforce":
+            action = legal_actions(state)[-1]  # place them all
+        else:
+            action = {"trade": SkipTrade(), "attack": EndAttack(), "fortify": SkipFortify()}[state.phase]
+        state = checked_step(state, action, rng)
+    assert state.turn == 3 and not state.captured_this_turn
+    assert len(state.hands[0]) == 4  # the 3 kept and the card drawn for the capture
+    actions = legal_actions(state)
+    assert SkipTrade() in actions and any(isinstance(a, TradeCards) for a in actions)
+    assert checked_step(state, SkipTrade(), rng).phase == "reinforce"
 
 
 def test_without_cards_a_knockout_just_carries_on():
@@ -535,6 +581,7 @@ def test_fuzz_thousands_of_random_moves_within_one_turn():
         state.armies[mine] += rng.integers(10, 60, size=int(mine.sum()))
         deck = sorted(sum(state.hands, ()) + state.draw_pile)
 
+        knockout = False  # did the last attack knock a player out?
         while state.phase not in ("fortify", "game_over"):
             actions = legal_actions(state)
             assert actions
@@ -552,10 +599,28 @@ def test_fuzz_thousands_of_random_moves_within_one_turn():
             check_move(state, action, new, deck)
             assert GameState.from_json(new.to_json()) == new
 
+            # Trading mid-turn only after a knockout, only at 5 or more
+            # cards, and only until fewer than 5 are left (section 4.3).
+            held = len(new.hands[player])
+            if isinstance(action, MoveIn | TradeCards) and held >= MUST_TRADE_AT:
+                assert new.phase == "trade"
+            elif isinstance(action, MoveIn):
+                assert new.phase == "attack"
+            elif isinstance(action, TradeCards):
+                assert new.phase == "reinforce"
+            if new.phase == "trade":
+                assert is_knockout_trade(new) and held >= MUST_TRADE_AT
+                assert SkipTrade() not in legal_actions(new)
+
             stats["moves"] += 1
             stats["captures"] += new.phase == "move_in" or (new.phase == "game_over")
             stats["knockouts"] += len(new.eliminated) - len(state.eliminated)
             stats["forced trades"] += isinstance(action, MoveIn) and new.phase == "trade"
+            if isinstance(action, Attack):
+                knockout = len(new.eliminated) > len(state.eliminated)
+            elif isinstance(action, MoveIn) and knockout:
+                stats["5 cards after a knockout"] += held == MUST_TRADE_AT
+                stats["a set but no trade after a knockout"] += held < MUST_TRADE_AT and has_set(new.hands[player])
             state = new
 
         if state.phase == "game_over":
@@ -565,7 +630,8 @@ def test_fuzz_thousands_of_random_moves_within_one_turn():
             assert sorted(order) == list(range(n))
 
     assert stats["moves"] >= 5_000, stats
-    for event in ("captures", "knockouts", "forced trades", "wins"):
+    events = ("captures", "knockouts", "forced trades", "5 cards after a knockout", "a set but no trade after a knockout", "wins")
+    for event in events:
         assert stats[event] >= 5, stats
 
 

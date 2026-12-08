@@ -5,6 +5,7 @@ Written so far:
 - ``new_game(rules, rng) -> GameState``: random setup (section 4.4).
 - ``reinforcements(state, player)``: armies for the start of a turn (section 4.2).
 - ``trade_value(state, player, cards)``: what trading a set would give.
+- ``is_knockout_trade(state)``: is this the forced trading after a knockout?
 - ``step(state, action, rng) -> GameState``: every part of a turn
   (trading, placing, attacking, moving in, fortifying), knocking players
   out, winning, and the draw at ``max_rounds``. It never changes the old
@@ -47,7 +48,6 @@ from engine.actions import (
     TradeCards,
 )
 from engine.cards import (
-    KNOCKOUT_HAND_LIMIT,
     MUST_TRADE_AT,
     TERRITORY_BONUS,
     card_name,
@@ -307,9 +307,24 @@ def _trade(state: GameState, action: TradeCards) -> GameState:
     kept = tuple(c for c in hand if c not in cards)
     new.hands = state.hands[:player] + (kept,) + state.hands[player + 1 :]
     new.draw_pile = state.draw_pile + cards  # traded cards go to the bottom
-    if not has_set(kept):
+    # Trading goes on while it's forced (5 or more cards). Below that it stops
+    # after a knockout, while at the start of a turn another set may still be
+    # traded if the player wants.
+    if len(kept) < MUST_TRADE_AT and (is_knockout_trade(state) or not has_set(kept)):
         new.phase = "reinforce"
     return new
+
+
+def is_knockout_trade(state: GameState) -> bool:
+    """True in the forced trading straight after a knockout (section 4.3).
+
+    The trade phase comes at the start of a turn, before any attack, or
+    after the move-in that knocked a player out. So a trade phase after a
+    capture this turn is always the knockout one. There, trading is forced
+    while the player holds 5 or more cards, and stops as soon as they hold
+    fewer, with no optional trade.
+    """
+    return state.phase == "trade" and state.captured_this_turn
 
 
 def _skip_trade(state: GameState) -> GameState:
@@ -436,9 +451,10 @@ def _move_in(state: GameState, action: MoveIn) -> GameState:
     new.armies[source] -= armies
     new.armies[target] += armies
     new.pending_move_in = None
-    if len(new.hands[new.current_player]) > KNOCKOUT_HAND_LIMIT:
-        # Too many cards after a knockout: trade until holding fewer than 5,
-        # place those armies, then carry on attacking (section 4.3).
+    if len(new.hands[new.current_player]) >= MUST_TRADE_AT:
+        # 5 or more cards after a knockout: trade until holding fewer than 5,
+        # place those armies, then carry on attacking (section 4.3). With
+        # fewer than 5 there's no trade at all until the next turn.
         new.phase = "trade"
     else:
         new.phase = "attack"

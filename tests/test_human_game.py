@@ -18,13 +18,15 @@ from engine import battle
 from engine import map_classic as m
 from engine.actions import Attack, fortify_moves, legal_actions, move_in_choices
 from engine.cards import valid_sets
-from engine.game import new_game, play_game, winner
+from engine.game import new_game, play_game, reinforcements, winner
 from engine.rules import RuleSet
 from scripts import replay_log as replay_script
 from scripts.seed_result import seed_result
 from web.bridge import (
     BOT_KINDS,
     LOG_FORMAT,
+    LOG_VERSION,
+    OLD_LOG_VERSIONS,
     HumanGame,
     ReplayError,
     autoplay_game,
@@ -140,6 +142,7 @@ def test_every_bot_is_labelled_ai_and_only_the_human_is_not():
             assert p["ai"] is (p["seat"] != seat)
             assert p["name"] == ("You" if p["seat"] == seat else f"Bot {p['seat']}")
             assert p["territories"] == 7 and p["armies"] == 20 and p["cards"] == 0 and p["out"] is False
+            assert p["next_turn_armies"] == 3  # 7 territories // 3 is 2, so the minimum of 3
 
 
 def test_the_view_hides_the_bots_cards_and_the_draw_pile():
@@ -271,6 +274,7 @@ def test_trade_view_lists_each_valid_set_with_its_value_and_bonus():
     assert legal == {
         "sets": [{"cards": [ALASKA, ALBERTA, WESTERN_US], "armies": 4, "bonus_territory": ALBERTA, "bonus_armies": 2}],
         "can_skip": True,
+        "after_knockout": False,
     }
 
 
@@ -492,6 +496,7 @@ def test_knocking_a_bot_out():
     events = act(game, type="attack", source=ALASKA, target=KAMCHATKA)["events"]
     assert [e["kind"] for e in events] == ["attack", "capture", "knockout"]
     assert events[2]["text"] == "You knock Bot 1 out and take their 2 cards"
+    assert events[2]["defender"] == 1 and events[2]["cards"] == 2
     v = view(game)
     assert v["players"][1]["out"] is True and [c["id"] for c in v["hand"]] == [4, 8]
 
@@ -514,6 +519,36 @@ def test_a_bot_taking_your_territory_and_knocking_you_out():
     assert texts[1:] == ["Bot 3 takes Alaska from you", "Bot 3 knocks you out and takes your 1 card"]
     v = view(game)
     assert v["players"][0]["out"] is True and v["hand"] == [] and v["your_turn"] is False
+
+
+def test_knocking_a_bot_out_with_5_cards_means_trading_straight_away():
+    game = attack_scene(30, 1)
+    others = (game.state.owners == 1) & (np.arange(42) != KAMCHATKA)
+    game.state.owners[others] = 2
+    give_cards(game, {0: (0, 1), 1: (2, 3, 5)})  # 5 cards in all
+    act(game, type="attack", source=ALASKA, target=KAMCHATKA)
+    v = act(game, type="move_in", armies=3)["view"]
+    assert v["phase"] == "trade" and len(v["hand"]) == 5
+    assert v["legal"]["after_knockout"] is True and v["legal"]["can_skip"] is False
+    assert_refused(game, '{"type": "skip_trade"}', "must trade")
+    v = act(game, type="trade", cards=v["legal"]["sets"][0]["cards"])["view"]
+    assert v["phase"] == "reinforce" and len(v["hand"]) == 2 and v["armies_to_place"] > 0
+
+
+def test_next_turn_armies_come_from_the_engine():
+    game = scene("attack")
+    for t in m.CONTINENT_TERRITORIES[m.CONTINENT_INDEX["australia"]]:
+        own(game, t, 2, 1)
+    others = (game.state.owners == 4) & (np.arange(42) != BRAZIL)
+    game.state.owners[others] = 3
+    own(game, BRAZIL, 3, 1)
+    game.state.eliminated = (4,)
+    players = view(game)["players"]
+    for p in players:
+        expected = 0 if p["seat"] == 4 else reinforcements(game.state, p["seat"])
+        assert p["next_turn_armies"] == expected
+    assert players[2]["next_turn_armies"] == max(3, players[2]["territories"] // 3) + 2  # Australia's bonus
+    assert players[4]["out"] is True and players[4]["territories"] == 0
 
 
 def test_end_attack_then_fortify_view():
@@ -752,13 +787,15 @@ def test_the_log_replays_to_the_same_state_mid_game():
     game = hand_played_game()
     assert not game.over()
     log = json.loads(game.log())
-    assert log["format"] == LOG_FORMAT and log["version"] == 1
+    assert log["format"] == LOG_FORMAT and log["version"] == LOG_VERSION == 2
     assert log["seed"] == 2 and log["human_seat"] == 0 and log["over"] is False and log["result"] is None
     assert log["players"] == ["human"] + ["RandomBot"] * 5
     assert log["autoplay_moves"] == 0
     assert log["rules"]["num_players"] == 6 and log["rules"]["dice_mode"] == "balanced"
     assert replay_log(log) == game.state
-    assert check_log(log) == {"actions": len(game.actions), "over": False, "same_state": True, "same_result": True, "result": None}
+    assert check_log(log) == {
+        "actions": len(game.actions), "over": False, "same_state": True, "same_result": True, "result": None, "note": None,
+    }  # fmt: skip
 
 
 def test_the_log_of_a_finished_game_replays_exactly():
@@ -823,6 +860,58 @@ def test_a_tampered_log_is_caught():
     ]:
         with pytest.raises(ReplayError, match=message):
             replay_log(broken)
+
+
+def old_rule_log():
+    """A log as the engine wrote it before the knockout trading fix: in a
+    GreedyBot game where a knockout left a player 5 or more cards, the log
+    stops at that move-in and the player then ends their attacks, which the
+    old rule allowed for 5 cards. Marked version 1, as such logs were."""
+    for seed in range(20):
+        log = json.loads(autoplay_game(seed, bots="greedy").log())
+        moves = log["actions"]
+        for i in range(len(moves) - 1):
+            if moves[i]["action"]["type"] == "move_in" and moves[i + 1]["action"]["type"] == "trade":
+                old = moves[: i + 1] + [{"seat": moves[i]["seat"], "action": {"type": "end_attack"}}]
+                return {**log, "version": 1, "actions": old}, i + 2
+    raise AssertionError("no GreedyBot game in seeds 0-19 had a knockout trade")
+
+
+def test_an_old_log_that_no_longer_replays_says_why():
+    log, bad_move = old_rule_log()
+    with pytest.raises(ReplayError) as caught:
+        replay_log(log)
+    message = str(caught.value)
+    assert message.startswith(f"move {bad_move} ") and "isn't allowed in the trade phase" in message
+    assert message.endswith(OLD_LOG_VERSIONS[1]) and "version 1 log, saved before 2026-12-08" in message
+    # The same moves in a current log are just refused, with no note.
+    with pytest.raises(ReplayError) as caught:
+        replay_log({**log, "version": LOG_VERSION})
+    assert "version 1" not in str(caught.value)
+
+
+def test_an_old_log_the_rule_change_doesnt_touch_still_replays():
+    log = json.loads(autoplay_game(4).log())
+    old = {**log, "version": 1}
+    assert check_log(old) == check_log(log) and check_log(old)["note"] is None
+    old["final_state"] = {**old["final_state"], "turn": 0}
+    check = check_log(old)
+    assert check["same_state"] is False and check["note"] == OLD_LOG_VERSIONS[1]
+
+
+def test_replay_script_explains_an_old_log_instead_of_crashing(tmp_path, capsys):
+    log, bad_move = old_rule_log()
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(log))
+    assert replay_script.main([str(path)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"The replay failed: move {bad_move} ")
+    assert "This is a version 1 log, saved before 2026-12-08" in out and "Traceback" not in out
+
+    # A log broken in a way nobody foresaw is reported, not a crash.
+    path.write_text(json.dumps({**log, "actions": [{"seat": log["actions"][0]["seat"], "action": {"type": "place", "territory": [], "armies": 1}}]}))
+    assert replay_script.main([str(path)]) == 1
+    assert capsys.readouterr().out.startswith("The replay failed")
 
 
 def test_a_finished_log_has_no_moves_after_the_end():

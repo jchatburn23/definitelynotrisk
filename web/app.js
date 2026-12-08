@@ -1,6 +1,11 @@
 // Page logic for index.html (milestone M3): you against five AI bots
 // (RandomBots, or GreedyBots from the Bots menu or ?bots=greedy).
 //
+// For people playing there are also animations (losses floating up, capture
+// flashes, knockout banners; the Animations box turns them off), a player
+// panel sorted by strength, and a hint showing where a card set's +2 would go.
+// They only show what the view and the events say: no rules, no game changes.
+//
 // web/bridge.py's HumanGame, running in Python through Pyodide, holds the
 // game. This file shows its views on the map and sends your moves to it as
 // JSON; the engine checks and applies them. No game rule lives here
@@ -18,6 +23,8 @@ const TEXT_COLOURS = ["#fff", "#fff", "#fff", "#1d232b", "#fff", "#fff"]; // rea
 const SYMBOLS = { infantry: "I", cavalry: "C", artillery: "A", wild: "★" };
 const LOG_ROWS = 400; // the page keeps the newest lines; the downloaded log has every move
 const PLAIN_MAP_SIZE = [800, 533]; // the calibrated screenshot's shape, for a plain board if it won't load
+const FADE_MS = 1800; // a knocked-out player's row fades this long (matches index.html)
+const EFFECT_LIMIT = 40; // the most floating numbers and flashes on the map at once
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -39,6 +46,8 @@ let captured = new Set(); // territories the last move captured
 let hovered = null; // the territory under the mouse
 let loopToken = 0; // bumped to stop the bots' loop
 let fastForward = false; // play the bots with no delay (after you're knocked out)
+let outSince = new Map(); // seat -> when their knockout was shown, so their row can fade
+let hintKey = null; // the card set under the mouse, as "card,card,card"
 const winCache = new Map();
 
 // ---- Small helpers -----------------------------------------------------------------
@@ -110,6 +119,7 @@ function showNotice(...content) {
 const autoplayOn = () => $("autoplay").checked;
 const canAct = () => view !== null && view.your_turn && !autoplayOn();
 const botDelay = () => Number($("bot-delay").value);
+const animationsOn = () => $("animations").checked;
 
 // ---- The map --------------------------------------------------------------------------
 
@@ -211,6 +221,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && canAct()) clearSelection();
 });
 
+// Markers grow a little with their troops, so big stacks stand out: 1 army is
+// the normal size, 10 about 1.2 times, 100 about 1.35, and 200 or more 1.4.
+function markerScale(armies) {
+  return Math.min(1.4, 1 + 0.17 * Math.log10(Math.max(1, armies)));
+}
+
 function renderMarkers() {
   if (markers.length === 0) return;
   const { pickable, targets } = clickable();
@@ -218,6 +234,7 @@ function renderMarkers() {
     const owner = view.owners[t];
     marker.style.background = colourOf(owner);
     marker.style.color = TEXT_COLOURS[colourIndex(owner)];
+    marker.style.setProperty("--s", markerScale(view.armies[t]).toFixed(3));
     marker.textContent = view.armies[t];
     marker.classList.toggle("pickable", pickable.has(t) && t !== sel.source);
     marker.classList.toggle("selected", t === sel.source);
@@ -255,6 +272,7 @@ function render() {
   renderAction();
   renderHand();
   renderPlayers();
+  applyHint();
 }
 
 function renderStatus() {
@@ -315,22 +333,24 @@ function renderAction() {
 
 function tradePanel(off) {
   const legal = view.legal;
-  const parts = [
-    el("h3", {}, "Trade cards"),
-    el(
-      "p",
-      {},
-      legal.can_skip
-        ? "You can trade a set for more armies now, or keep your cards."
-        : `You hold ${view.hand.length} cards, so you must trade.`
-    ),
-  ];
+  const held = view.hand.length;
+  let why;
+  if (legal.after_knockout) {
+    why =
+      `You knocked a player out and took their cards, so you hold ${held}: trade until you hold fewer than ` +
+      `${view.must_trade_at}. Then place the armies and carry on attacking.`;
+  } else if (legal.can_skip) {
+    why = "You can trade a set for more armies now, or keep your cards.";
+  } else {
+    why = `You hold ${held} cards, so you must trade.`;
+  }
+  const parts = [el("h3", {}, "Trade cards"), el("p", {}, why)];
   const byId = new Map(view.hand.map((c) => [c.id, c]));
   for (const s of legal.sets) {
     parts.push(
       el(
         "div",
-        { class: "set", onmouseenter: () => hotCards(s.cards), onmouseleave: () => hotCards([]) },
+        { class: "set", "data-set": s.cards.join(",") },
         ...s.cards.map((id) => cardChip(byId.get(id))),
         el("span", { class: "value" }, setValue(s)),
         el("button", { class: "primary", disabled: off, "data-do": "trade", "data-cards": s.cards.join(","), onclick: () => play({ type: "trade", cards: s.cards }) }, "Trade")
@@ -604,7 +624,7 @@ function renderHand() {
       list.append(
         el(
           "li",
-          { onmouseenter: () => hotCards(s.cards), onmouseleave: () => hotCards([]) },
+          { "data-set": s.cards.join(",") },
           el("span", { class: "set-cards" }, s.cards.map((id) => byId.get(id).name).join(" + ")),
           el("span", { class: "value" }, setValue(s))
         )
@@ -622,29 +642,118 @@ function renderHand() {
       "A set is three of one symbol, one of each, or any two plus a wild (★)." +
         (key ? ` Values: ${key}.` : "") +
         (view.card_bonus > 0 ? ` +${view.card_bonus}: you own that territory, so trading the card puts ${view.card_bonus} armies there.` : "") +
-        ` With ${view.must_trade_at} cards you must trade.`
+        ` With ${view.must_trade_at} or more cards you must trade: at the start of your turn, or straight after` +
+        " knocking a player out and taking their cards."
     )
   );
   $("hand-sets").replaceChildren(...parts);
 }
 
+// ---- The +2 hint: which territory a card set's bonus would go on --------------------------
+
+// Whichever set is under the mouse, in your hand or the trade panel.
+document.addEventListener("mouseover", (e) => {
+  const node = e.target instanceof Element ? e.target.closest("[data-set]") : null;
+  setHint(node ? node.dataset.set : null);
+});
+document.addEventListener("mouseout", (e) => {
+  if (e.relatedTarget === null) setHint(null); // the mouse left the page
+});
+
+function setHint(key) {
+  if (key === hintKey) return;
+  hintKey = key;
+  applyHint();
+}
+
+// The set under the mouse: its cards light up in your hand, and the
+// territory that would get the +2 bonus (from the engine's trade_value, in
+// the view's hand_sets) lights up on the map with a "+2" badge, and the note
+// under your cards says so in words. render() calls it too, so the hint stays
+// put while the page redraws.
+function applyHint() {
+  if (view === null) return;
+  const s = hintKey === null ? null : (view.hand_sets.find((x) => x.cards.join(",") === hintKey) ?? null);
+  const t = s === null ? null : s.bonus_territory;
+  hotCards(s === null ? [] : s.cards);
+  markers.forEach((marker, i) => {
+    marker.classList.toggle("bonus-hint", i === t);
+    if (i === t) marker.dataset.bonus = `+${s.bonus_armies}`;
+  });
+
+  const note = $("bonus-note");
+  note.hidden = view.card_bonus === 0 || view.hand_sets.length === 0;
+  if (s === null) {
+    note.replaceChildren(`Point at a set to see where its +${view.card_bonus} would go.`);
+  } else if (t === null) {
+    note.replaceChildren(`No +${view.card_bonus} with this set: you own none of its territories.`);
+  } else {
+    const where = markers.length > 0 ? " (lit up on the map)" : "";
+    note.replaceChildren(strong(`+${s.bonus_armies}`), " would go straight onto ", strong(tname(t)), `, which you own${where}.`);
+  }
+}
+
+// Every player, strongest first: most troops on the board, then most
+// territories; knocked-out players last. The strongest player still in is
+// marked as the leader. "Next" is the armies they'd get at the start of their
+// next turn if the board stayed as it is, before any cards (the engine's
+// reinforcements()). All the numbers come from the view.
 function renderPlayers() {
-  const rows = view.turn_order.map((seat) => {
-    const p = view.players[seat];
-    const now = seat === view.current_player && !view.over;
-    return el(
+  const now = performance.now();
+  const ranked = [...view.players].sort(
+    (a, b) => a.out - b.out || b.armies - a.armies || b.territories - a.territories || a.seat - b.seat
+  );
+  const leader = ranked[0].out ? null : ranked[0].seat;
+  const head = el(
+    "div",
+    { class: "player head" },
+    el("span"),
+    el("span", {}, ""),
+    el("span", { class: "num", title: "Territories owned" }, "Land"),
+    el("span", { class: "num", title: "Troops on the board" }, "Troops"),
+    el("span", { class: "num", title: "Armies at the start of their next turn, if the board stayed as it is (before cards)" }, "Next"),
+    el("span", { class: "num", title: "Cards held" }, "Cards")
+  );
+  const rows = ranked.map((p) => {
+    const seat = p.seat;
+    const current = seat === view.current_player && !view.over;
+    const name = el("span", { class: "name" }, playerTag(seat));
+    if (seat === leader) name.append(el("span", { class: "leader-badge", title: "Most troops on the board" }, "Leader"));
+    const row = el(
       "div",
-      { class: `player${p.out ? " out" : ""}${now ? " current" : ""}` },
-      el("span", { class: "turn-mark" }, now ? "▶" : ""),
-      el("span", { class: "name" }, playerTag(seat)),
+      { class: `player${p.out ? " out" : ""}${current ? " current" : ""}`, style: `--c:${colourOf(seat)}` },
+      el("span", { class: "turn-mark" }, current ? "▶" : ""),
+      name,
+      ...(p.out
+        ? [el("span", { class: "gone" }, "Knocked out")]
+        : [
+            el("span", { class: "num" }, String(p.territories)),
+            el("span", { class: "num" }, fmt(p.armies)),
+            el("span", { class: "num" }, `+${p.next_turn_armies}`),
+            el("span", { class: "num" }, String(p.cards)),
+          ])
+    );
+    // A player just knocked out fades out. Rows are redrawn on every move, so
+    // the fade picks up where it was (a negative delay) instead of restarting.
+    const since = outSince.get(seat);
+    if (p.out && since !== undefined && now - since < FADE_MS) {
+      row.classList.add("fading");
+      row.style.animationDelay = `${-(now - since)}ms`;
+    }
+    return row;
+  });
+  $("players").replaceChildren(head, ...rows);
+  $("turn-order").replaceChildren(
+    "Turn order: ",
+    ...view.turn_order.flatMap((seat, i) => [
+      i > 0 ? " → " : "",
       el(
         "span",
-        { class: "stats" },
-        p.out ? "Knocked out" : `${p.territories} territories · ${fmt(p.armies)} armies · ${plural(p.cards, "card", "cards")}`
-      )
-    );
-  });
-  $("players").replaceChildren(...rows);
+        { class: view.players[seat].out ? "struck" : seat === view.current_player && !view.over ? "now" : "" },
+        view.players[seat].name
+      ),
+    ])
+  );
   $("continents").replaceChildren(
     ...view.continents.map((c) =>
       el(
@@ -681,6 +790,7 @@ function applyReply(reply) {
   if (yourAttack) lastBattle = yourAttack;
   if (!view.your_turn || !["attack", "move_in"].includes(view.phase)) lastBattle = null;
   addEvents(reply.events);
+  animateEvents(reply.events);
 
   if (before === null || before.phase !== view.phase || before.current_player !== view.current_player) {
     // A new part of the turn: start choosing afresh, except that after a
@@ -695,6 +805,85 @@ function applyReply(reply) {
   }
   keepValidSelection();
   render();
+}
+
+// ---- Animations ---------------------------------------------------------------------------
+//
+// For people watching only: losses float up from both territories of an
+// attack, a captured territory flashes in its new owner's colour, and a
+// knockout gets a banner while the player's row fades out. They're drawn from
+// the events the engine reports and never change the game. The Animations
+// box turns them off (?animations=0 too, which scripts/check_browser.py uses).
+
+// Animations start on unless ?animations=0, your last choice on this
+// computer, or your system's "reduce motion" setting says otherwise.
+function initialAnimations() {
+  const asked = params.get("animations");
+  if (asked === "0" || asked === "1") return asked === "1";
+  try {
+    const saved = localStorage.getItem("animations");
+    if (saved === "on" || saved === "off") return saved === "on";
+  } catch {
+    // Storage can be blocked (private windows): use the default.
+  }
+  return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function applyAnimationSetting() {
+  document.body.classList.toggle("no-anim", !animationsOn());
+  if (!animationsOn()) {
+    $("effects").replaceChildren();
+    $("banners").replaceChildren();
+    outSince.clear();
+  }
+}
+
+function animateEvents(events) {
+  if (!animationsOn()) return;
+  // With no delay between moves, effects on the map would only flicker, so
+  // they're kept for your own moves.
+  const quick = fastForward || checkMode || botDelay() === 0;
+  for (const e of events) {
+    if (e.kind === "knockout") {
+      outSince.set(e.defender, performance.now());
+      showBanner(e);
+    }
+    if (markers.length === 0 || (quick && (e.seat !== humanSeat || autoplayOn()))) continue;
+    if (e.kind === "attack") {
+      if (e.attacker_losses > 0) spawnEffect(e.source, "loss", `−${e.attacker_losses}`);
+      if (e.defender_losses > 0) spawnEffect(e.target, "loss", `−${e.defender_losses}`);
+    } else if (e.kind === "capture") {
+      spawnEffect(e.territories[0], "flash", null, colourOf(e.seat));
+    }
+  }
+}
+
+// One short effect on territory t, removed when its animation ends.
+function spawnEffect(t, kind, text, colour = null) {
+  const marker = markers[t];
+  const node = el("div", { class: `effect ${kind}`, style: `left:${marker.style.left};top:${marker.style.top}` }, text);
+  node.style.setProperty("--s", marker.style.getPropertyValue("--s") || "1");
+  if (colour !== null) node.style.setProperty("--c", colour);
+  node.addEventListener("animationend", () => node.remove());
+  setTimeout(() => node.remove(), 3000); // in case the animation never runs (a hidden tab)
+  const layer = $("effects");
+  layer.append(node);
+  while (layer.childElementCount > EFFECT_LIMIT) layer.firstElementChild.remove();
+}
+
+// "Bot 3 is out! You take their 4 cards", over the top of the map.
+function showBanner(e) {
+  const out = view.players[e.defender].name;
+  const by = view.players[e.seat].name;
+  const cards = e.cards > 0 ? plural(e.cards, "card", "cards") : null;
+  let text;
+  if (e.defender === humanSeat) text = `You're out! ${cards ? `${by} takes your ${cards}` : `${by} knocked you out`}`;
+  else if (e.seat === humanSeat) text = `${out} is out!${cards ? ` You take their ${cards}` : ""}`;
+  else text = `${out} is out!${cards ? ` ${by} takes their ${cards}` : ""}`;
+  const banner = el("div", { class: "banner", style: `--c:${colourOf(e.defender)}` }, swatch(e.defender), text);
+  banner.addEventListener("animationend", () => banner.remove());
+  setTimeout(() => banner.remove(), 4000);
+  $("banners").replaceChildren(banner); // a newer knockout replaces the last banner
 }
 
 function keepValidSelection() {
@@ -799,6 +988,9 @@ function newGame(seed) {
   lastBattle = null;
   recent = new Set();
   captured = new Set();
+  outSince = new Map();
+  $("effects").replaceChildren();
+  $("banners").replaceChildren();
   $("log").replaceChildren();
   $("end").hidden = true;
   game = python.bridge.HumanGame(seed, humanSeat, botsFromBox());
@@ -973,6 +1165,7 @@ async function checkRun(seed) {
   const out = {
     result: view.result,
     log: { ...summary, replay_same_state: own.same_state, replay_same_result: own.same_result },
+    animations: animationsOn(),
     game_seconds: gameSeconds,
     speed,
     versions: python.versions,
@@ -1021,6 +1214,16 @@ $("autoplay").addEventListener("change", () => {
   if (autoplayOn() && view.your_turn && !view.over) runBots();
 });
 
+$("animations").addEventListener("change", () => {
+  try {
+    localStorage.setItem("animations", animationsOn() ? "on" : "off");
+  } catch {
+    // Storage can be blocked: the choice lasts until the page is closed.
+  }
+  applyAnimationSetting();
+  if (view !== null) render();
+});
+
 $("speed-test").addEventListener("click", async () => {
   $("speed-test").disabled = true;
   try {
@@ -1039,6 +1242,8 @@ window.addEventListener("unhandledrejection", (e) => fail(e.reason instanceof Er
 
 humanSeat = wholeNumber(params.get("seat"), 0);
 $("seed").value = wholeNumber(params.get("seed"), 0);
+$("animations").checked = initialAnimations();
+applyAnimationSetting();
 if ([...$("bots").options].some((o) => o.value === params.get("bots"))) $("bots").value = params.get("bots");
 
 (async () => {

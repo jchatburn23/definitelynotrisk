@@ -13,6 +13,10 @@ Run it from the project folder:
 
 It exits with status 0 if the replay matches the log, and 1 if it doesn't
 or a move is refused (it says which).
+
+Logs saved before 2026-12-08 (version 1) may not replay: the rule for
+trading after a knockout was fixed then. The script says so when that's the
+likely reason (``OLD_LOG_VERSIONS`` in web/bridge.py).
 """
 
 from __future__ import annotations
@@ -49,6 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     except ReplayError as err:
         print(f"The replay failed: {err}")
         return 1
+    except Exception as err:  # a log broken in a way the checks didn't foresee
+        print(f"The replay failed: the log is broken or from another version ({type(err).__name__}: {err})")
+        return 1
 
     ok = check["same_state"] and check["same_result"]
     if not args.quiet:
@@ -68,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Same final state as the log: {'yes' if check['same_state'] else 'NO'}")
         print(f"Same result as the log: {'yes' if check['same_result'] else 'NO'}")
     print("The replay matches the log." if ok else "The replay does NOT match the log.")
+    if check["note"]:
+        print(check["note"])
     return 0 if ok else 1
 
 

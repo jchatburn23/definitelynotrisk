@@ -65,9 +65,11 @@ from engine.cards import (
 )
 from engine.game import (
     finishing_order,
+    is_knockout_trade,
     is_terminal,
     new_game,
     play_game,
+    reinforcements,
     step,
     step_with_battle,
     trade_value,
@@ -102,9 +104,22 @@ def make_bots(seed: int, n: int, kind: str = "random") -> list:
     return [cls(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(n)]
 
 
-#: Identifies a game log file; bump LOG_VERSION when its layout changes.
+#: Identifies a game log file. Bump LOG_VERSION when its layout changes, or
+#: when a rule changes so that old logs' moves may no longer be allowed.
 LOG_FORMAT = "definitelynotrisk game log"
-LOG_VERSION = 1
+LOG_VERSION = 2
+
+#: Older log versions that are still replayed, and why one of them may fail.
+#: Version 2 has the same layout as version 1; only the rules changed.
+OLD_LOG_VERSIONS = {
+    1: (
+        "This is a version 1 log, saved before 2026-12-08, when the rule for trading after a knockout "
+        "was fixed (CLAUDE.md section 4.3). Now, after knocking a player out, you must trade if you hold "
+        "5 or more cards, and stop as soon as you hold fewer; with fewer than 5 there is no trade until "
+        "your next turn. So an old game in which a knockout left a player holding 5 or more cards went "
+        "differently, and its log can't be replayed with today's engine."
+    ),
+}
 
 # Verbs for the game log: "You place" but "Bot 3 places".
 _THIRD_PERSON = {
@@ -311,6 +326,9 @@ class HumanGame:
                 "ai": p != self.human_seat,
                 "territories": int(land[p]),
                 "armies": int(troops[p]),
+                # Armies at the start of their next turn if the board stayed
+                # as it is, before any card trade (engine: reinforcements).
+                "next_turn_armies": 0 if p in state.eliminated else reinforcements(state, p),
                 "cards": len(state.hands[p]),
                 "out": p in state.eliminated,
             }
@@ -393,7 +411,11 @@ class HumanGame:
         phase = state.phase
         if phase == "trade":
             sets = [self._set(a.cards) for a in actions if isinstance(a, TradeCards)]
-            return {"sets": sets, "can_skip": any(isinstance(a, SkipTrade) for a in actions)}
+            return {
+                "sets": sets,
+                "can_skip": any(isinstance(a, SkipTrade) for a in actions),
+                "after_knockout": is_knockout_trade(state),
+            }
         if phase == "reinforce":
             return {
                 "territories": sorted({a.territory for a in actions if isinstance(a, Place)}),
@@ -502,7 +524,7 @@ class HumanGame:
                     if taken:
                         whose = "your" if defender == self.human_seat else "their"
                         text += f" and {'take' if seat == self.human_seat else 'takes'} {whose} {taken} card{'s' * (taken != 1)}"
-                    add("knockout", text, defender=defender)
+                    add("knockout", text, defender=defender, cards=taken)
         elif isinstance(action, MoveIn):
             _, target, _ = before.pending_move_in
             add("move_in", f"{self._does(seat, 'move')} {int(action.armies)} into {TERRITORY_NAMES[target]}", [target])
@@ -591,12 +613,24 @@ def replay_log(log: dict) -> GameState:
     Sets the game up from the log's seed and rules, exactly as HumanGame did,
     then applies every logged move with ``step()``. Each move must be by the
     player whose turn it was and must be allowed, or ``ReplayError`` says
-    which move went wrong.
+    which move went wrong. A log from an older version in
+    ``OLD_LOG_VERSIONS`` is replayed too, and if a move is refused the error
+    also says why an old log may not replay.
     """
     if not isinstance(log, dict) or log.get("format") != LOG_FORMAT:
         raise ReplayError(f"this isn't a game log from the game page (its format should be {LOG_FORMAT!r})")
-    if log.get("version") != LOG_VERSION:
-        raise ReplayError(f"this log is version {log.get('version')!r}; this code reads version {LOG_VERSION}")
+    version = log.get("version")
+    if version != LOG_VERSION and version not in OLD_LOG_VERSIONS:
+        raise ReplayError(f"this log is version {version!r}; this code reads version {LOG_VERSION}")
+    try:
+        return _replay(log)
+    except ReplayError as err:
+        if version in OLD_LOG_VERSIONS:
+            raise ReplayError(f"{err}\n{OLD_LOG_VERSIONS[version]}") from None
+        raise
+
+
+def _replay(log: dict) -> GameState:
     try:
         rules = RuleSet(**log["rules"])
         seed = log["seed"]
@@ -622,17 +656,23 @@ def replay_log(log: dict) -> GameState:
 def check_log(log: dict) -> dict:
     """Replay ``log`` and compare the end with what the log recorded.
 
-    Returns ``{"actions", "over", "same_state", "same_result", "result"}``.
+    Returns ``{"actions", "over", "same_state", "same_result", "result",
+    "note"}``. ``note`` is None, or for an old log that doesn't match, why
+    an old log may not replay (``OLD_LOG_VERSIONS``).
     """
     state = replay_log(log)
     over = is_terminal(state)
     result = game_result(log["seed"], state, len(log["actions"])) if over else None
+    same_state = json.loads(state.to_json()) == log.get("final_state")
+    same_result = result == log.get("result") and over == log.get("over")
+    old = OLD_LOG_VERSIONS.get(log.get("version"))
     return {
         "actions": len(log["actions"]),
         "over": over,
-        "same_state": json.loads(state.to_json()) == log.get("final_state"),
-        "same_result": result == log.get("result") and over == log.get("over"),
+        "same_state": same_state,
+        "same_result": same_result,
         "result": result,
+        "note": old if old and not (same_state and same_result) else None,
     }
 
 

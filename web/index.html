@@ -13,6 +13,8 @@
   ?check=1 is for scripts/check_browser.py: a RandomBot chooses each of your
   moves and the page makes it by clicking the map and buttons, through the
   whole game; then it runs the speed test and logs the result.
+  ?animations=0 turns the animations off (check_browser.py does), as does
+  the Animations box.
 -->
 <html lang="en">
 <head>
@@ -67,11 +69,11 @@
     #map img { display: block; width: 100%; height: 100%; }
     #map img[hidden] { display: none; }
     .marker { position: absolute; transform: translate(-50%, -50%);
-              font-size: clamp(9px, 1.45cqw, 16px); font-weight: 700; font-variant-numeric: tabular-nums;
+              font-size: calc(clamp(9px, 1.45cqw, 16px) * var(--s, 1)); font-weight: 700; font-variant-numeric: tabular-nums;
               min-width: 2.1em; height: 2.1em; padding: 0 0.3em; box-sizing: border-box; border-radius: 999px;
               display: flex; align-items: center; justify-content: center; user-select: none;
               border: 0.16em solid rgba(255, 255, 255, 0.92); box-shadow: 0 0.1em 0.3em rgba(0, 0, 0, 0.45);
-              transition: background-color 0.2s, transform 0.12s; cursor: default; }
+              transition: background-color 0.2s, transform 0.12s, font-size 0.25s; cursor: default; }
     .marker.pickable { cursor: pointer; box-shadow: 0 0 0 0.22em #ffd23f, 0 0.1em 0.3em rgba(0, 0, 0, 0.45); }
     .marker.pickable:hover { transform: translate(-50%, -50%) scale(1.15); }
     .marker.selected { box-shadow: 0 0 0 0.25em #111, 0 0 0 0.45em #ffd23f; transform: translate(-50%, -50%) scale(1.2); z-index: 2; }
@@ -80,6 +82,33 @@
     .marker.recent { box-shadow: 0 0 0 0.22em rgba(255, 255, 255, 0.95), 0 0 0.6em 0.3em rgba(0, 0, 0, 0.55); }
     .marker.captured { outline: 0.22em solid #111; outline-offset: 0.05em; }
     @keyframes pulse { 50% { transform: translate(-50%, -50%) scale(1.14); } }
+    /* Hovering over a card set: the territory its +2 would go on. */
+    .marker.bonus-hint { box-shadow: 0 0 0 0.25em #4d7f1f, 0 0 0.7em 0.35em rgba(77, 127, 31, 0.75); z-index: 3; }
+    .marker.bonus-hint::after { content: attr(data-bonus); position: absolute; top: -1.55em; left: 50%; transform: translateX(-50%);
+                                font-size: 0.85em; padding: 0 0.35em; border-radius: 4px; background: #4d7f1f; color: #fff;
+                                box-shadow: 0 0.1em 0.3em rgba(0, 0, 0, 0.4); }
+
+    /* Animations (app.js): losses floating up, a capture's flash, knockout banners. */
+    #effects { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+    .effect { position: absolute; font-size: calc(clamp(9px, 1.45cqw, 16px) * var(--s, 1)); font-weight: 800; }
+    .effect.loss { color: #e02424; font-size: calc(clamp(11px, 1.8cqw, 20px)); white-space: nowrap;
+                   text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 4px #fff; animation: float-up 1.3s ease-out forwards; }
+    @keyframes float-up { from { transform: translate(-50%, -110%); opacity: 1; }
+                          70% { opacity: 1; }
+                          to { transform: translate(-50%, -290%); opacity: 0; } }
+    .effect.flash { width: 2.1em; height: 2.1em; border-radius: 999px; background: var(--c); border: 0.16em solid #fff;
+                    box-sizing: border-box; animation: flash 0.9s ease-out forwards; }
+    @keyframes flash { from { transform: translate(-50%, -50%) scale(1); opacity: 0.95; }
+                       to { transform: translate(-50%, -50%) scale(3.2); opacity: 0; } }
+    #map-column { position: relative; }
+    #banners { position: absolute; top: 12px; left: 0; right: 0; display: flex; justify-content: center;
+               pointer-events: none; z-index: 6; }
+    .banner { background: rgba(20, 24, 30, 0.93); color: #fff; padding: 8px 18px; border-radius: 8px; font-weight: 700;
+              border-left: 7px solid var(--c); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); animation: banner 3s ease forwards; }
+    @keyframes banner { from { opacity: 0; transform: translateY(-12px); } 10% { opacity: 1; transform: none; }
+                        80% { opacity: 1; } to { opacity: 0; } }
+    /* Animations off: nothing moves (the Animations box). */
+    body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation: none !important; transition: none !important; }
     #tooltip { position: absolute; z-index: 5; pointer-events: none; background: rgba(20, 24, 30, 0.92); color: #fff;
                padding: 4px 8px; border-radius: 5px; font-size: 0.85rem; white-space: nowrap; transform: translate(-50%, -140%); }
     #tooltip[hidden] { display: none; }
@@ -103,13 +132,26 @@
     .die.def { background: #fff; color: #111; }
     .battle { background: var(--panel); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
 
-    .player { display: grid; grid-template-columns: 1.1em 1fr; gap: 0 4px; padding: 4px 0; border-top: 1px solid var(--line); }
-    .player:first-of-type { border-top: 0; }
+    .player { display: grid; grid-template-columns: 1.1em minmax(0, 1fr) 2.2em 3em 2.4em 2.4em; gap: 0 3px; align-items: center;
+              padding: 4px 2px; border-top: 1px solid var(--line); font-size: 0.88rem; }
+    .player.head { border-top: 0; padding-top: 0; color: var(--muted); font-size: 0.74rem; }
+    .player.head span { cursor: help; }
     .player .turn-mark { color: var(--accent); font-weight: 700; }
     .player .name { font-weight: 600; }
-    .player .stats { grid-column: 2; color: var(--muted); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
-    .player.out { opacity: 0.45; }
+    .player .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .player .gone { grid-column: 3 / -1; text-align: right; color: var(--muted); }
+    .player.out { opacity: 0.45; filter: grayscale(1); }
+    .player.out.fading { animation: knocked-out 1.8s ease-out both; }
+    @keyframes knocked-out { from { opacity: 1; filter: none; background: color-mix(in srgb, var(--c) 35%, transparent); }
+                             to { opacity: 0.45; filter: grayscale(1); background: transparent; } }
     .player.current { background: #eef4ff; border-radius: 4px; }
+    .leader-badge { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 0 5px; border-radius: 4px;
+                    background: #ffd23f; color: #1d232b; margin-left: 5px; vertical-align: 0.1em; }
+    .caption { font-weight: 400; color: var(--muted); font-size: 0.8rem; }
+    .turn-order { font-size: 0.8rem; margin-top: 6px; }
+    .turn-order .now { font-weight: 700; color: var(--ink); }
+    .turn-order .struck { text-decoration: line-through; }
+    .bonus-note { font-size: 0.82rem; margin-top: 4px; }
     .ai-badge { display: inline-block; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; padding: 0 5px;
                 border-radius: 4px; background: #1d232b; color: #fff; margin-left: 5px; vertical-align: 0.1em; }
     .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; margin-right: 5px; vertical-align: -0.05em; }
@@ -176,6 +218,7 @@
       <span id="bot-delay-label" class="readout">150 ms a move</span>
     </div>
     <label class="group"><input id="autoplay" type="checkbox"> Let a bot play my seat</label>
+    <label class="group" title="Losses floating up, captures flashing, knockout banners"><input id="animations" type="checkbox" checked> Animations</label>
   </div>
 
   <div id="status" role="status">Starting…</div>
@@ -183,9 +226,11 @@
 
   <div class="board">
     <div id="map-column">
+      <div id="banners" aria-live="polite"></div>
       <div id="map" hidden>
         <img id="map-image" alt="The world map">
         <div id="markers"></div>
+        <div id="effects"></div>
         <div id="tooltip" hidden></div>
       </div>
       <section class="box" style="margin-top: 12px">
@@ -210,10 +255,12 @@
         <h3>Your cards <span id="hand-count" class="muted"></span></h3>
         <div id="hand" class="cards"><span class="muted">None yet. Take a territory in a turn to draw one.</span></div>
         <div id="hand-sets"></div>
+        <p id="bonus-note" class="muted bonus-note" hidden></p>
       </section>
       <section class="box">
-        <h3>Players, in turn order</h3>
+        <h3>Players <span class="caption">strongest first: most troops, then most territories</span></h3>
         <div id="players"></div>
+        <p id="turn-order" class="muted turn-order"></p>
         <div id="continents" class="continents"></div>
       </section>
     </aside>
