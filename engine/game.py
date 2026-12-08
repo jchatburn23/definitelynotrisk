@@ -589,19 +589,23 @@ def observers(players) -> list:
     return list(found.values())
 
 
-def play_game(rules: RuleSet, players, rng: np.random.Generator, max_moves: int = 1_000_000) -> tuple[GameState, int]:
+def play_game(
+    rules: RuleSet, players, rng: np.random.Generator, max_moves: int = 1_000_000, watchers=()
+) -> tuple[GameState, int]:
     """Play a whole game and return ``(final state, number of moves)``.
 
     ``players[p]`` makes the decisions for seat ``p``: any object with a
     ``choose_action(state)`` method, such as ``RandomBot``. After every move,
     each player with an ``observe(before, action, after)`` method sees it
-    (``observers``). All the game's own randomness (setup and dice) comes
-    from ``rng``; bots use their own. ``max_moves`` is only a safety net
-    against a bug that never ends a game.
+    (``observers``), and so does each of ``watchers`` (objects with
+    ``observe`` that don't play, such as eval/table_stats.py's). All the
+    game's own randomness (setup and dice) comes from ``rng``; bots use
+    their own. ``max_moves`` is only a safety net against a bug that never
+    ends a game.
     """
     if len(players) != rules.num_players:
         raise ValueError(f"need {rules.num_players} players, got {len(players)}")
-    watching = observers(players)
+    watching = observers(players) + [w.observe for w in watchers]
     state = new_game(rules, rng)
     moves = 0
     while state.phase != "game_over":

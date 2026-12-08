@@ -4,8 +4,10 @@
 //
 // For people playing there are also animations (losses floating up, capture
 // flashes, knockout banners; the Animations box turns them off), a player
-// panel sorted by strength, and a hint showing where a card set's +2 would go.
-// They only show what the view and the events say: no rules, no game changes.
+// panel sorted by strength, a hint showing where a card set's +2 would go,
+// and an outline in the holder's colour around every continent someone holds
+// whole, labelled like "+5 Bot 4". They only show what the view and the
+// events say: no rules, no game changes.
 //
 // web/bridge.py's HumanGame, running in Python through Pyodide, holds the
 // game. This file shows its views on the map and sends your moves to it as
@@ -26,6 +28,15 @@ const LOG_ROWS = 400; // the page keeps the newest lines; the downloaded log has
 const PLAIN_MAP_SIZE = [800, 533]; // the calibrated screenshot's shape, for a plain board if it won't load
 const FADE_MS = 1800; // a knocked-out player's row fades this long (matches index.html)
 const EFFECT_LIMIT = 40; // the most floating numbers and flashes on the map at once
+// Continent outlines, measured in marker radii. A marker's radius is about
+// 1.52% of the map's width (index.html: 2.1em at 1.45cqw), and big stacks grow
+// to 1.4 times that (markerScale).
+const MARKER_RADIUS = 0.0152; // of the map's width
+const BIGGEST_MARKER = 1.4;
+const OUTLINE_RADIUS = 2.0; // the outline runs this far from the continent's markers ...
+const OUTLINE_WIDTH = 0.3; // ... and is this thick
+const RING_GAP = 0.25; // the fallback rings sit this far outside each marker
+const SVG = "http://www.w3.org/2000/svg";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -49,6 +60,8 @@ let loopToken = 0; // bumped to stop the bots' loop
 let fastForward = false; // play the bots with no delay (after you're knocked out)
 let outSince = new Map(); // seat -> when their knockout was shown, so their row can fade
 let hintKey = null; // the card set under the mouse, as "card,card,card"
+let points = []; // each territory's marker centre in map-image pixels, or [] with no map
+let outlineModes = {}; // continent id -> "outline", or "rings" where an outline would cover another continent's marker
 const winCache = new Map();
 
 // ---- Small helpers -----------------------------------------------------------------
@@ -165,6 +178,8 @@ async function setUpMap() {
     })
   );
   $("markers").replaceChildren(...markers);
+  points = territories.map((t) => [positions[t.id].x * mapSize[0], positions[t.id].y * mapSize[1]]);
+  $("outlines").setAttribute("viewBox", `0 0 ${mapSize[0]} ${mapSize[1]}`);
   $("map").hidden = false;
   fit();
 }
@@ -267,11 +282,159 @@ function renderTooltip() {
   tip.hidden = false;
 }
 
+// ---- Continent outlines ----------------------------------------------------------------
+//
+// When a player holds a whole continent, a padded outline in their colour
+// goes round its markers, with a label like "+5 Bot 4". map.json only has the
+// markers' centres, so the outline is the area within OUTLINE_RADIUS marker
+// radii of the continent's markers and of the lines joining neighbouring
+// territories inside it. If that area would reach any other continent's
+// marker (at its biggest), the continent gets thick rings round its own
+// markers instead. Which one each continent gets is worked out once, from
+// map.json, when the map is set up (outlineModes). Who holds what comes from
+// the view's "continents" (the engine).
+
+const svgEl = (tag, attrs = {}) => {
+  const node = document.createElementNS(SVG, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return node;
+};
+
+// The distance from point p to the segment from a to b.
+function segmentDistance(p, a, b) {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const length2 = dx * dx + dy * dy;
+  const k = length2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2));
+  return Math.hypot(p[0] - a[0] - k * dx, p[1] - a[1] - k * dy);
+}
+
+// The pieces an outline is made of: each territory's centre, and the line to
+// each neighbour in the same continent (each once).
+function outlineShape(continent) {
+  const members = new Set(continent.territories);
+  const lines = [];
+  for (const t of continent.territories) {
+    for (const n of territories[t].neighbours) if (members.has(n) && n > t) lines.push([points[t], points[n]]);
+  }
+  return { dots: continent.territories.map((t) => points[t]), lines };
+}
+
+// "outline" if the padded outline keeps clear of every other continent's
+// markers (at their biggest), otherwise "rings".
+function outlineMode(continent) {
+  const radius = MARKER_RADIUS * mapSize[0];
+  const reach = (OUTLINE_RADIUS + OUTLINE_WIDTH + BIGGEST_MARKER) * radius;
+  const { dots, lines } = outlineShape(continent);
+  const members = new Set(continent.territories);
+  for (let t = 0; t < territories.length; t++) {
+    if (members.has(t)) continue;
+    const p = points[t];
+    if (dots.some((d) => Math.hypot(p[0] - d[0], p[1] - d[1]) < reach)) return "rings";
+    if (lines.some(([a, b]) => segmentDistance(p, a, b) < reach)) return "rings";
+  }
+  return "outline";
+}
+
+// Draw the shape: a circle at every centre and a thick round-ended line
+// along every join, all `radius` wide.
+function shapeInto(group, continent, radius) {
+  const { dots, lines } = outlineShape(continent);
+  for (const [x, y] of dots) group.append(svgEl("circle", { cx: x, cy: y, r: radius }));
+  for (const [a, b] of lines) {
+    group.append(svgEl("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], "stroke-width": 2 * radius }));
+  }
+}
+
+// Set up the outline layer once the map is: one hidden group per continent.
+function setUpOutlines(continents) {
+  const layer = $("outlines");
+  layer.replaceChildren();
+  outlineModes = {};
+  if (points.length === 0) return;
+  const radius = MARKER_RADIUS * mapSize[0];
+  const defs = svgEl("defs");
+  layer.append(defs);
+  for (const c of continents) {
+    const mode = outlineMode(c);
+    outlineModes[c.id] = mode;
+    const group = svgEl("g", { class: `continent ${mode}`, "data-continent": c.id, visibility: "hidden" });
+    if (mode === "outline") {
+      // The band between OUTLINE_RADIUS and OUTLINE_RADIUS + OUTLINE_WIDTH.
+      const mask = svgEl("mask", { id: `band-${c.id}`, maskUnits: "userSpaceOnUse", x: 0, y: 0, width: mapSize[0], height: mapSize[1] });
+      const outer = svgEl("g", { fill: "#fff", stroke: "#fff", "stroke-linecap": "round" });
+      const inner = svgEl("g", { fill: "#000", stroke: "#000", "stroke-linecap": "round" });
+      shapeInto(outer, c, (OUTLINE_RADIUS + OUTLINE_WIDTH) * radius);
+      shapeInto(inner, c, OUTLINE_RADIUS * radius);
+      mask.append(outer, inner);
+      defs.append(mask);
+      const fill = svgEl("g", { class: "area", "stroke-linecap": "round" });
+      shapeInto(fill, c, OUTLINE_RADIUS * radius);
+      group.append(fill, svgEl("rect", { class: "band", width: mapSize[0], height: mapSize[1], mask: `url(#band-${c.id})` }));
+    }
+    group.append(svgEl("g", { class: "rings" }), label(c, radius));
+    layer.append(group);
+  }
+}
+
+// A label like "+5 Bot 4", above the continent's markers (or below them if
+// that's off the map, or would sit on another continent's marker).
+function label(continent, radius) {
+  const ps = continent.territories.map((t) => points[t]);
+  const x = ps.reduce((sum, p) => sum + p[0], 0) / ps.length;
+  const top = Math.min(...ps.map((p) => p[1]));
+  const bottom = Math.max(...ps.map((p) => p[1]));
+  const size = 1.3 * radius; // text height
+  const gap = (OUTLINE_RADIUS + OUTLINE_WIDTH) * radius + size;
+  const members = new Set(continent.territories);
+  const clear = (y) =>
+    y > size && y < mapSize[1] - size && points.every((p, t) => members.has(t) || Math.abs(p[0] - x) > 3 * size || Math.abs(p[1] - y) > 1.6 * size);
+  const y = [top - gap, bottom + gap].find(clear) ?? Math.max(size, top - gap);
+  const group = svgEl("g", { class: "label", transform: `translate(${x} ${y})` });
+  group.append(svgEl("rect", { y: -0.8 * size, height: 1.6 * size, rx: 0.4 * size }), svgEl("text", { "font-size": size, "dominant-baseline": "central", "text-anchor": "middle" }));
+  return group;
+}
+
+// Show who holds what, from the view.
+function renderOutlines() {
+  if (points.length === 0) return;
+  const radius = MARKER_RADIUS * mapSize[0];
+  for (const c of view.continents) {
+    const group = $("outlines").querySelector(`[data-continent="${c.id}"]`);
+    if (group === null) continue;
+    if (c.owner === null) {
+      group.setAttribute("visibility", "hidden");
+      continue;
+    }
+    const colour = colourOf(c.owner);
+    group.setAttribute("visibility", "visible");
+    group.style.setProperty("--c", colour);
+    group.dataset.owner = c.owner;
+    const rings = group.querySelector(".rings");
+    rings.replaceChildren();
+    if (outlineModes[c.id] === "rings") {
+      for (const t of c.territories) {
+        const r = (markerScale(view.armies[t]) + RING_GAP) * radius;
+        rings.append(svgEl("circle", { cx: points[t][0], cy: points[t][1], r, "stroke-width": 0.45 * radius }));
+      }
+    }
+    const tag = group.querySelector(".label");
+    const text = tag.querySelector("text");
+    text.textContent = `+${c.bonus} ${view.players[c.owner].name}`;
+    text.setAttribute("fill", TEXT_COLOURS[colourIndex(c.owner)]);
+    const width = text.getComputedTextLength?.() || text.textContent.length * 0.6 * Number(text.getAttribute("font-size"));
+    const pad = 0.5 * Number(text.getAttribute("font-size"));
+    const box = tag.querySelector("rect");
+    box.setAttribute("x", -width / 2 - pad);
+    box.setAttribute("width", width + 2 * pad);
+  }
+}
+
 // ---- The panels -------------------------------------------------------------------------
 
 function render() {
   if (view === null) return;
   renderMarkers();
+  renderOutlines();
   renderStatus();
   renderAction();
   renderHand();
@@ -758,13 +921,24 @@ function renderPlayers() {
       ),
     ])
   );
+  // Every continent with its bonus and who holds it whole, and since when.
   $("continents").replaceChildren(
+    el("div", { class: "continent-row head" }, el("span", {}, "Continent"), el("span", { class: "num" }, "Bonus"), el("span", {}, "Held by")),
     ...view.continents.map((c) =>
       el(
         "div",
-        {},
-        el("span", {}, `${c.name} (+${c.bonus})`),
-        c.owner === null ? el("span", {}, "–") : el("span", {}, swatch(c.owner), view.players[c.owner].name)
+        { class: `continent-row${c.owner === null ? "" : " held"}`, "data-continent": c.id, style: c.owner === null ? null : `--c:${colourOf(c.owner)}` },
+        el("span", {}, c.name),
+        el("span", { class: "num" }, `+${c.bonus}`),
+        c.owner === null
+          ? el("span", { class: "muted" }, "nobody")
+          : el(
+              "span",
+              { title: c.since === null ? null : `Held whole since round ${c.since}` },
+              swatch(c.owner),
+              view.players[c.owner].name,
+              c.since === null ? null : el("span", { class: "muted" }, ` · since round ${c.since}`)
+            )
       )
     )
   );
@@ -1005,7 +1179,9 @@ function newGame(seed) {
   game = checkMode
     ? python.bridge.HumanGame(seed, humanSeat, kind, "random")
     : python.bridge.HumanGame(seed, humanSeat, kind);
-  applyReply(JSON.parse(game.start()));
+  const opening = JSON.parse(game.start());
+  setUpOutlines(opening.view.continents);
+  applyReply(opening);
   $("bot-about").textContent = view.bots.about;
   document.title = `Strategy game: deal ${seed} v ${view.bots.name}s`;
   return runBots();
@@ -1179,6 +1355,7 @@ async function checkRun(seed) {
     result: view.result,
     log: { ...summary, replay_same_state: own.same_state, replay_same_result: own.same_result },
     animations: animationsOn(),
+    outlines: outlineModes,
     game_seconds: gameSeconds,
     speed,
     versions: python.versions,
@@ -1282,7 +1459,7 @@ if ([...$("bots").options].some((o) => o.value === params.get("bots"))) $("bots"
     // bot, and checks the game starts with no errors.
     started.then(() => {
       if (document.body.dataset.state === "error" || view === null) return;
-      const ready = { bots: view.bots.kind, seed: view.seed, your_turn: view.your_turn, over: view.over, moves: view.moves };
+      const ready = { bots: view.bots.kind, seed: view.seed, your_turn: view.your_turn, over: view.over, moves: view.moves, outlines: outlineModes };
       console.log(`PAGE_READY ${JSON.stringify({ ...ready, log: JSON.parse(game.log_summary()) })}`);
     });
   } catch (err) {

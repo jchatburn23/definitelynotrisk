@@ -17,6 +17,9 @@
   the speed test and logs the result.
   ?animations=0 turns the animations off (check_browser.py does), as does
   the Animations box.
+  A continent someone holds whole gets an outline in their colour, labelled
+  like "+5 Bot 4" (or thick rings on its markers where an outline would
+  cover another continent's marker); app.js draws them from the view.
 -->
 <html lang="en">
 <head>
@@ -70,6 +73,13 @@
     #map[hidden] { display: none; }
     #map img { display: block; width: 100%; height: 100%; }
     #map img[hidden] { display: none; }
+    /* Continent outlines (app.js): under the markers, never clickable. */
+    #outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #outlines .area { fill: var(--c); stroke: var(--c); opacity: 0.16; }
+    #outlines .band { fill: var(--c); opacity: 0.9; }
+    #outlines .rings circle { fill: none; stroke: var(--c); }
+    #outlines .label rect { fill: var(--c); stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.5; }
+    #outlines .label text { font-weight: 700; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
     .marker { position: absolute; transform: translate(-50%, -50%);
               font-size: calc(clamp(9px, 1.45cqw, 16px) * var(--s, 1)); font-weight: 700; font-variant-numeric: tabular-nums;
               min-width: 2.1em; height: 2.1em; padding: 0 0.3em; box-sizing: border-box; border-radius: 999px;
@@ -157,8 +167,13 @@
     .ai-badge { display: inline-block; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; padding: 0 5px;
                 border-radius: 4px; background: #1d232b; color: #fff; margin-left: 5px; vertical-align: 0.1em; }
     .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; margin-right: 5px; vertical-align: -0.05em; }
-    .continents { font-size: 0.86rem; color: var(--muted); margin-top: 6px; }
-    .continents div { display: flex; justify-content: space-between; }
+    .continents { font-size: 0.84rem; margin-top: 8px; }
+    .continent-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.6em minmax(0, 1.5fr); gap: 0 6px; padding: 2px 4px;
+                     border-top: 1px solid var(--line); align-items: center; }
+    .continent-row.head { border-top: 0; color: var(--muted); font-size: 0.74rem; }
+    .continent-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .continent-row.held { background: color-mix(in srgb, var(--c) 12%, transparent); font-weight: 600; }
+    .continent-row.held .muted { font-weight: 400; }
 
     .cards { display: flex; gap: 5px; flex-wrap: wrap; }
     .card { display: inline-flex; align-items: baseline; gap: 4px; border: 1px solid var(--line); border-radius: 6px;
@@ -232,6 +247,7 @@
       <div id="banners" aria-live="polite"></div>
       <div id="map" hidden>
         <img id="map-image" alt="The world map">
+        <svg id="outlines" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div id="markers"></div>
         <div id="effects"></div>
         <div id="tooltip" hidden></div>

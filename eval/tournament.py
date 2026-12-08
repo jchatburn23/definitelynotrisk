@@ -30,9 +30,17 @@ Run it from the project folder:
     python eval/tournament.py --candidate greedy --field random --seeds 500
     python eval/tournament.py --candidate random --field greedy --seeds 100 --workers 1
 
-Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot) and ``heuristic``
-(HeuristicBot with its hand-set ``DEFAULT`` weights). Games are played with
+Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot), ``turtle``
+(TurtleBot), ``heuristic`` (HeuristicBot with its hand-set ``DEFAULT``
+weights) and ``heuristic_v1`` (HeuristicBot with ``DEFAULT_V1``, the weights
+before M4 step 3, for comparison). Games are played with
 ``engine.game.play_game``, so bots that remember (``observe``) see every move.
+
+**What else it counts.** Every game is also watched by
+eval/table_stats.py's ``TableStats``: bonus breaks, how many turns each
+continent hold paid its bonus, and the share of attacks made while a
+runaway leader was ahead that went at the leader. The summary adds them up
+under ``"table"``.
 """
 
 from __future__ import annotations
@@ -56,16 +64,26 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
-from bots.heuristic_bot import default_bot  # noqa: E402
+from bots.heuristic_bot import DEFAULT_V1, HeuristicBot, default_bot  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
+from bots.turtle_bot import TurtleBot  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
+from eval.table_stats import RUNAWAY, TableStats  # noqa: E402
+
+
+def heuristic_v1(rng: np.random.Generator) -> HeuristicBot:
+    """A HeuristicBot with the weights from before M4 step 3."""
+    return HeuristicBot(DEFAULT_V1, rng)
+
 
 #: Bots by name: (makes one from an rng, its name in reports).
 BOTS = {
     "random": (RandomBot, "RandomBot"),
     "greedy": (GreedyBot, "GreedyBot"),
+    "turtle": (TurtleBot, "TurtleBot"),
     "heuristic": (default_bot, "HeuristicBot"),
+    "heuristic_v1": (heuristic_v1, "HeuristicBot (v1 weights)"),
 }
 
 #: z for a two-sided 95% confidence interval.
@@ -123,7 +141,9 @@ def play_one(job: tuple) -> dict:
     candidate, field, seed, seat, rules = job
     start = time.perf_counter()
     players = make_players(candidate, field, seed, seat, rules.num_players)
-    state, moves = play_game(rules, players, np.random.default_rng(seed))
+    table = TableStats()
+    state, moves = play_game(rules, players, np.random.default_rng(seed), watchers=[table])
+    table.finish(state)
     champion = winner(state)
     return {
         "seed": seed,
@@ -135,6 +155,7 @@ def play_one(job: tuple) -> dict:
         "position": finishing_order(state).index(seat) + 1,  # 1 is first
         "rounds": state.round,
         "moves": moves,
+        "table": table.result(),
         "seconds": time.perf_counter() - start,
     }
 
@@ -164,6 +185,12 @@ def run_tournament(candidate: str, field: str, seeds, rules: RuleSet | None = No
     return summarise(candidate, field, rules, seeds, games, seconds, workers)
 
 
+def plural(name: str) -> str:
+    """"GreedyBots", or "HeuristicBots (v1 weights)"."""
+    base, sep, rest = name.partition(" (")
+    return f"{base}s{sep}{rest}"
+
+
 def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: list, seconds: float, workers: int) -> dict:
     """Everything the tournament found, as a JSON-ready dict."""
     n = len(games)
@@ -183,7 +210,7 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
     return {
         "candidate": candidate,
         "field": field,
-        "matchup": f"{BOTS[candidate][1]} v {num_players - 1} {BOTS[field][1]}s",
+        "matchup": f"{BOTS[candidate][1]} v {num_players - 1} {plural(BOTS[field][1])}",
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rules": dataclasses.asdict(rules),
         "seeds": {"first": min(seeds), "last": max(seeds), "count": len(seeds)} if seeds else None,
@@ -199,6 +226,7 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
         "chance_average_position": (num_players + 1) / 2,
         "average_rounds": float(np.mean([g["rounds"] for g in games])),
         "average_moves": float(np.mean([g["moves"] for g in games])),
+        "table": table_summary(games),
         "by_seat": split("seat", range(num_players)),
         "by_turn_position": split("turn_position", range(1, num_players + 1)),
         "seconds": seconds,
@@ -215,6 +243,35 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
     }
 
 
+def table_summary(games: list) -> dict | None:
+    """eval/table_stats.py's counts, added up over ``games``: bonus breaks a
+    game and per 10 rounds, how many turns a continent hold paid (mean, and
+    the share paying at least 3), and the share of attacks made while a
+    runaway leader was ahead that went at the leader."""
+    tables = [g["table"] for g in games if "table" in g]
+    if not tables:
+        return None
+    breaks = sum(t["bonus_breaks"] for t in tables)
+    rounds = sum(g["rounds"] for g in games if "table" in g)
+    holds = [h for t in tables for h in t["holds"]]
+    runaway = sum(t["runaway_attacks"] for t in tables)
+    on_leader = sum(t["runaway_on_leader"] for t in tables)
+    by_chance = sum(t["runaway_leader_targets"] for t in tables)
+    return {
+        "bonus_breaks_per_game": breaks / len(tables),
+        "bonus_breaks_per_10_rounds": 10 * breaks / rounds if rounds else None,
+        "holds": len(holds),
+        "hold_turns_mean": float(np.mean(holds)) if holds else None,
+        "holds_paying_3_plus": sum(h >= 3 for h in holds) / len(holds) if holds else None,
+        "attacks_per_game": sum(t["attacks"] for t in tables) / len(tables),
+        "runaway": RUNAWAY,
+        "runaway_attacks": runaway,
+        "runaway_on_leader": on_leader,
+        "runaway_on_leader_share": on_leader / runaway if runaway else None,
+        "runaway_on_leader_by_chance": by_chance / runaway if runaway else None,
+    }
+
+
 def report(s: dict) -> str:
     """The summary as a few readable lines."""
     lo, hi = s["win_rate_ci95"]
@@ -227,10 +284,28 @@ def report(s: dict) -> str:
             f"  Draws              {s['draws']:,} ({s['draw_rate']:.1%})",
             f"  Finishing position {s['average_position']:.2f} (95% CI {plo:.2f} to {phi:.2f}; chance {s['chance_average_position']:.1f})",
             f"  Rounds             {s['average_rounds']:.1f} on average",
+            *table_lines(s.get("table")),
             f"  Speed              {s['games_per_second']:.1f} games/s on {s['workers']} "
             f"{'core' if s['workers'] == 1 else 'cores'} ({s['seconds']:.1f} s)",
         ]
     )
+
+
+def table_lines(t: dict | None) -> list[str]:
+    """``table_summary`` as report lines."""
+    if not t:
+        return []
+    share = t["runaway_on_leader_share"]
+    return [
+        f"  Bonus breaks       {t['bonus_breaks_per_game']:.1f} a game ({t['bonus_breaks_per_10_rounds']:.2f} per 10 rounds)",
+        f"  Continent holds    pay {t['hold_turns_mean']:.2f} turns on average; {t['holds_paying_3_plus']:.0%} pay 3 or more"
+        if t["holds"]
+        else "  Continent holds    none",
+        f"  Runaway leader     {share:.1%} of {t['runaway_attacks']:,} attacks made while one was ahead went at them "
+        f"({t['runaway_on_leader_by_chance']:.1%} by chance)"
+        if share is not None
+        else "  Runaway leader     never ahead",
+    ]
 
 
 def main() -> None:

@@ -9,6 +9,8 @@ from positions import T, board, share_out
 from bots.features import (
     CONTINENT_VALUE,
     FEATURE_GROUPS,
+    INCOME_VALUE,
+    RESPECT_FULL,
     FEATURE_NAMES,
     FEATURES,
     GROUPS,
@@ -57,7 +59,7 @@ AUSTRALIA = ("indonesia", "new_guinea", "western_australia", "eastern_australia"
 
 
 def test_every_feature_has_a_unique_name_a_group_and_a_meaning():
-    assert 20 <= len(FEATURES) <= 40
+    assert 20 <= len(FEATURES) <= 45
     assert len(set(FEATURE_NAMES)) == len(FEATURE_NAMES)
     assert set(FEATURE_GROUPS.values()) == set(GROUPS) == {"decision", "board", "threats", "knockout", "greed", "relations"}
     assert all(description for _, _, description in FEATURES)
@@ -106,15 +108,32 @@ def test_expected_results_match_a_simulation():
 def test_continent_progress_goes_up_after_taking_a_territory_there():
     # Player 0 owns 3 of South America's 4 and 1 of Africa's 6.
     state = board({"venezuela": 1, "peru": 1, "brazil": 9, "congo": 1}, {"argentina": (2, 2), "north_africa": (2, 2)})
-    before = continent_progress(state.owners, 0)
     taken = state.owners.copy()
     taken[T["argentina"]] = 0
-    assert continent_progress(taken, 0) > before
     f = attack(state, "brazil", "argentina")
-    assert f["continent_progress"] == pytest.approx(f["win_chance"] * (continent_progress(taken, 0) - before))
-    # Same odds, but Africa is far from done: less progress.
-    assert attack(state, "brazil", "north_africa")["continent_progress"] < f["continent_progress"]
+    for name, value in (("continent_holdable", CONTINENT_VALUE), ("continent_income", INCOME_VALUE)):
+        before = continent_progress(state.owners, 0, value)
+        assert continent_progress(taken, 0, value) > before
+        assert f[name] == pytest.approx(f["win_chance"] * (continent_progress(taken, 0, value) - before)), name
+        # Same odds, but Africa is far from done: less progress.
+        assert 0 < attack(state, "brazil", "north_africa")[name] < f[name], name
     assert max(CONTINENT_VALUE) == CONTINENT_VALUE[CONTINENT_INDEX["australia"]] == 1.0  # most per border
+    assert max(INCOME_VALUE) == INCOME_VALUE[CONTINENT_INDEX["asia"]] == 1.0  # the biggest bonus
+
+
+def test_continent_income_favours_big_bonuses_and_holdable_easy_ones():
+    # From Siam: Indonesia starts Australia (bonus 2, one way in); China is
+    # the second of Asia's 12 (bonus 7, many ways in). Same odds.
+    state = board({"siam": 10}, {"indonesia": (2, 2), "china": (2, 2)})
+    australia, asia = attack(state, "siam", "indonesia"), attack(state, "siam", "china")
+    assert australia["win_chance"] == asia["win_chance"]
+    w = asia["win_chance"]
+    assert australia["continent_holdable"] == pytest.approx(w * 1.0 / 16)
+    assert australia["continent_income"] == pytest.approx(w * 2 / 7 / 16)
+    assert asia["continent_holdable"] == pytest.approx(w * CONTINENT_VALUE[CONTINENT_INDEX["asia"]] * 3 / 144)
+    assert asia["continent_income"] == pytest.approx(w * 3 / 144)
+    assert australia["continent_holdable"] > asia["continent_holdable"]
+    assert asia["continent_income"] > australia["continent_income"]
 
 
 def test_takes_continent_only_for_its_last_territory_and_breaks_continent_only_when_whole():
@@ -267,6 +286,52 @@ def test_defend_continent_rewards_guarding_a_threatened_border():
     assert place(state, ("western_europe", 6))["defend_continent"] == 0  # not in a continent I own
 
 
+def test_feeds_leader_is_my_losses_fighting_anyone_but_the_runaway_leader():
+    state = leader_board(12)
+    stats = board_stats(state.owners.tolist(), state.armies.tolist(), 6)
+    other = attack(state, "ukraine", "middle_east")
+    assert other["feeds_leader"] == pytest.approx(stats.dominance * other["expected_losses"])
+    assert other["feeds_leader"] > 0
+    assert attack(state, "ukraine", "afghanistan")["feeds_leader"] == 0  # that's the leader
+    # A bigger lead: fighting someone else feeds the leader more.
+    bigger = leader_board(20)
+    assert attack(bigger, "ukraine", "middle_east")["feeds_leader"] > other["feeds_leader"]
+    # Nothing when I'm the leader.
+    me_ahead = leader_board(12)
+    me_ahead.owners[me_ahead.owners == 1] = 0
+    me_ahead.owners[T["afghanistan"]] = 1
+    assert board_stats(me_ahead.owners.tolist(), me_ahead.armies.tolist(), 6).leader == 0
+    assert attack(me_ahead, "ukraine", "middle_east")["feeds_leader"] == 0
+
+
+def contain_board():
+    """leader_board(12) with the leader's biggest stack, 15, on Afghanistan,
+    next to my Ukraine (3) and Ural (3). Player 0 is placing 20 armies."""
+    state = leader_board(12)
+    state.armies[T["afghanistan"]] = 15
+    state.armies[T["ukraine"]] = 3
+    state.phase, state.armies_to_place = "reinforce", 20
+    return state
+
+
+def test_contain_leader_rewards_armies_facing_the_leaders_biggest_stack():
+    state = contain_board()
+    stats = board_stats(state.owners.tolist(), state.armies.tolist(), 6)
+    assert stats.leader == 1 and stats.dominance > 0
+    dom = stats.dominance
+    # 6 of mine face it now; 4 more make 10 of 15.
+    assert place(state, ("ukraine", 4))["contain_leader"] == pytest.approx(dom * 4 / 15)
+    assert place(state, ("ural", 4))["contain_leader"] == pytest.approx(dom * 4 / 15)
+    # It stops counting once they match the stack.
+    assert place(state, ("ukraine", 20))["contain_leader"] == pytest.approx(dom * 9 / 15)
+    assert place(state, ("scandinavia", 4))["contain_leader"] == 0  # doesn't face it
+    # Fortifying away from it lowers it; towards it raises it.
+    ctx = Context(state, 0)
+    assert as_dict(dense(ctx.fortify_terms(T["ukraine"], T["scandinavia"], 2)))["contain_leader"] == pytest.approx(-dom * 2 / 15)
+    assert as_dict(dense(ctx.fortify_terms(T["scandinavia"], T["ukraine"], 2)))["contain_leader"] == pytest.approx(dom * 2 / 15)
+    assert as_dict(dense(ctx.fortify_terms(T["ukraine"], T["ural"], 2)))["contain_leader"] == 0  # both face it
+
+
 # ---- Knockout chains -------------------------------------------------------------------
 
 
@@ -291,6 +356,37 @@ def test_prey_is_a_weak_player_holding_cards():
     assert attack(stronger, "brazil", "north_africa")["prey"] < f["prey"]
     state.hands = ((),) * 6
     assert attack(state, "brazil", "north_africa")["prey"] == 0
+
+
+def test_leaves_prey_is_weakening_a_card_holder_the_leader_can_finish():
+    # Player 1, the leader, holds 39 territories; player 2 holds North Africa
+    # (3) and Egypt (2), both next to player 1, and 3 cards.
+    state = board({"brazil": 20}, {"north_africa": (2, 3), "egypt": (2, 2)})
+    state.hands = ((), (), (5, 8, 11), (), (), ())
+    ctx = Context(state, 0)
+    now = ctx.prey_now(2)
+    assert now == pytest.approx(ctx.prey_for_leader(2, 5, 2)) and now > 0
+    # Taking North Africa leaves them weaker, with one territory: better prey.
+    weaken = attack(state, "brazil", "north_africa")
+    assert weaken["leaves_prey"] > 0
+    w = weaken["win_chance"]
+    assert w == 1.0  # Balanced Blitz 19 v 3
+    assert weaken["leaves_prey"] == pytest.approx(ctx.prey_for_leader(2, 2, 1) - now)
+    # Knocking them out takes the prey off the table.
+    alone = board({"brazil": 20}, {"north_africa": (2, 3)})
+    alone.hands = state.hands
+    finish = attack(alone, "brazil", "north_africa")
+    assert finish["leaves_prey"] == pytest.approx(-Context(alone, 0).prey_now(2))
+    assert finish["leaves_prey"] < 0
+    # No cards, or attacking the leader: nothing.
+    state.hands = ((),) * 6
+    assert attack(state, "brazil", "north_africa")["leaves_prey"] == 0
+    state.hands = ((), (5, 8, 11), (), (), (), ())
+    assert attack(state, "brazil", "venezuela")["leaves_prey"] == 0
+    # A leader holding cards too: their two hands make a trade, so the prey is worth more.
+    both = board({"brazil": 20}, {"north_africa": (2, 3), "egypt": (2, 2)})
+    both.hands = ((), (1, 2), (5, 8, 11), (), (), ())
+    assert Context(both, 0).prey_now(2) > now
 
 
 def test_my_knockout_risk_rises_with_cards_and_weakness():
@@ -330,6 +426,43 @@ def test_bonus_breaks_only_after_breaking_another_players_bonus_this_turn():
     assert f["bonus_breaks"] == pytest.approx(f["win_chance"])
     memory.broken_this_turn = {2}  # the same player again
     assert attack(state, "brazil", "north_africa", memory)["bonus_breaks"] == 0
+
+
+AFRICA = ("north_africa", "egypt", "east_africa", "congo", "south_africa", "madagascar")
+
+
+def test_bonus_retaliation_grows_with_how_hard_the_bonus_holder_can_hit_back():
+    # Player 2 owns Africa. I hold Brazil (9) and Southern Europe (1);
+    # theirs next to mine are North Africa and Egypt.
+    weak = board({"brazil": 9, "southern_europe": 1}, {t: (2, 1) for t in AFRICA})
+    strong = board({"brazil": 9, "southern_europe": 1}, {t: (2, 1) for t in AFRICA})
+    strong.armies[T["egypt"]] = 8
+    f_weak, f_strong = attack(weak, "brazil", "north_africa"), attack(strong, "brazil", "north_africa")
+    assert f_weak["win_chance"] == f_strong["win_chance"]
+    w = f_weak["win_chance"]
+    assert f_weak["bonus_retaliation"] == pytest.approx(w * 2 / (2 + 10))
+    assert f_strong["bonus_retaliation"] == pytest.approx(w * 9 / (9 + 10))
+    # Not breaking a bonus: nothing.
+    split = board({"brazil": 9, "southern_europe": 1}, {t: (2, 1) for t in AFRICA[:-1]})
+    assert attack(split, "brazil", "north_africa")["bonus_retaliation"] == 0
+
+
+def test_bonus_truce_is_breaking_the_bonus_of_a_player_who_left_mine_alone():
+    state = board({"brazil": 9}, {t: (2, 1) for t in AFRICA})
+    memory = Memory(6)
+    f = attack(state, "brazil", "north_africa", memory)
+    assert f["bonus_truce"] == 0
+    memory.bonus_respect[2][0] = 2  # player 2 left my bonus alone twice
+    assert attack(state, "brazil", "north_africa", memory)["bonus_truce"] == pytest.approx(f["win_chance"] * 2 / RESPECT_FULL)
+    memory.bonus_respect[2][0] = 9
+    assert attack(state, "brazil", "north_africa", memory)["bonus_truce"] == pytest.approx(f["win_chance"])  # at most 1
+    memory.bonus_respect[3][0] = 9  # someone else's respect doesn't count
+    memory.bonus_respect[2][0] = 0
+    assert attack(state, "brazil", "north_africa", memory)["bonus_truce"] == 0
+    # Not breaking a bonus: nothing.
+    memory.bonus_respect[2][0] = 4
+    split = board({"brazil": 9}, {t: (2, 1) for t in AFRICA[:-1]})
+    assert attack(split, "brazil", "north_africa", memory)["bonus_truce"] == 0
 
 
 def test_becomes_leader_when_a_capture_puts_me_ahead_early():

@@ -8,7 +8,7 @@ from positions import T, board, scramble, watched_step
 
 from bots.features import board_stats
 from bots.heuristic_bot import default_bot
-from bots.memory import DECAY, GRUDGE_DECAY, TRUCE_TURNS, Memory
+from bots.memory import ABLE_CHANCE, DECAY, GRUDGE_DECAY, TRUCE_TURNS, Memory
 from engine.actions import Attack, EndAttack, MoveIn, Place, SkipFortify, TradeCards
 from engine.game import new_game, step
 from engine.rules import RuleSet
@@ -68,6 +68,59 @@ def test_captures_and_broken_continent_bonuses_are_recorded():
     state = watched_step(state, _move_in_all(state), rng, memory)
     state = finish_turn(state, rng, memory)
     assert memory.broken_this_turn == set()
+
+
+def test_a_broken_bonus_records_the_round_and_who_broke_it():
+    rng, memory = np.random.default_rng(0), Memory(3)
+    australia = {t: (2, 1) for t in ("indonesia", "new_guinea", "western_australia", "eastern_australia")}
+    state = board({"siam": 31}, australia, rules=THREE, round=6)
+    assert memory.last_bonus_break[0][2] is None
+    state = watched_step(state, Attack(T["siam"], T["indonesia"]), rng, memory)
+    assert memory.last_bonus_break[0][2] == 6
+    assert memory.last_bonus_break[2][0] is None and memory.last_bonus_break[0][1] is None
+
+
+AUSTRALIA = ("indonesia", "new_guinea", "western_australia", "eastern_australia")
+
+
+def respect_board(siam):
+    """Player 2 holds Australia (1 on each); player 0 holds Siam, next to
+    Indonesia; player 1 holds everything else, none of it next to
+    Australia. Player 0 attacks."""
+    return board({"siam": siam}, {t: (2, 1) for t in AUSTRALIA}, rules=THREE)
+
+
+def test_leaving_a_bonus_alone_while_able_to_break_it_counts_as_respect():
+    rng, memory = np.random.default_rng(0), Memory(3)
+    state = respect_board(10)  # 9 v 1: able to break it
+    state = finish_turn(state, rng, memory)
+    assert memory.bonus_respect[0][2] == 1
+    assert memory.bonus_respect[1][2] == 0 and memory.bonus_respect[2][0] == 0
+    state = pass_turn(state, rng, memory)  # player 1: nothing next to Australia, so not able
+    assert memory.bonus_respect[1][2] == 0
+    state = pass_turn(state, rng, memory)  # player 2
+    state = pass_turn(state, rng, memory)  # player 0 again: a second turn of respect
+    assert memory.bonus_respect[0][2] == 2
+    # Attacking the bonus, even without breaking it, ends the respect.
+    state = pass_turn(state, rng, memory)
+    state = pass_turn(state, rng, memory)
+    assert state.current_player == 0
+    state = watched_step(state, Place(T["siam"], state.armies_to_place), rng, memory)
+    state.armies[T["indonesia"]] = 50  # so a single roll can't take it
+    state = watched_step(state, Attack(T["siam"], T["indonesia"], blitz=False, dice=1), rng, memory)
+    assert state.owners[T["indonesia"]] == 2
+    assert memory.bonus_respect[0][2] == 0
+    state = finish_turn(state, rng, memory)
+    assert memory.bonus_respect[0][2] == 0  # not that turn either
+    assert memory.last_bonus_break[0][2] is None  # tried, but didn't break it
+
+
+def test_a_bonus_out_of_reach_earns_no_respect():
+    rng, memory = np.random.default_rng(0), Memory(3)
+    state = respect_board(2)  # 1 v 1: a 36.5% blitz, below ABLE_CHANCE
+    assert ABLE_CHANCE == 0.5
+    finish_turn(state, rng, memory)
+    assert memory.bonus_respect[0][2] == 0
 
 
 def _move_in_all(state):

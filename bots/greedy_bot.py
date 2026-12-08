@@ -16,8 +16,9 @@ easy. Its rules, decision by decision:
   continent: the most armies compared with the weakest enemy territory it
   borders there.
 - **Attack** by blitz with every troop that can go, while the win chance is
-  at least 0.7 (``battle.attacker_win_chance``, with the game's dice mode:
-  Balanced Blitz by default, SMG Studio's method, used with permission). It
+  at least 0.7 (``bots.odds.win_chance``, with the game's dice mode:
+  Balanced Blitz by default, SMG Studio's method, used with permission;
+  exact, except that stacks of 256 or more are rounded by under 1%). It
   prefers, in order: knocking a player out (more so if they hold cards),
   targets in its target continent, weakly held territories, then the best
   win chance. If it hasn't captured anything yet this turn, it also takes
@@ -40,8 +41,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from bots.odds import win_chance
 from engine.actions import Attack, EndAttack, Fortify, MoveIn, Place, SkipFortify, TradeCards
-from engine.battle import attacker_win_chance
 from engine.cards import valid_sets
 from engine.game import trade_value
 from engine.map_classic import (
@@ -166,7 +167,7 @@ class GreedyBot:
             for t in members:
                 enemies = [armies[n] for n in NEIGHBOURS[t] if owners[n] != me]
                 if enemies and max(enemies) >= 2:
-                    chance = attacker_win_chance(max(enemies) - 1, armies[t], mode)
+                    chance = win_chance(max(enemies) - 1, armies[t], mode)
                     if chance >= PRESSURE_CHANCE:
                         threatened.append(((chance, sum(enemies) - armies[t]), t))
         if threatened:
@@ -198,7 +199,7 @@ class GreedyBot:
                 defender = owners[t]
                 if defender == me:
                     continue
-                chance = attacker_win_chance(spare, armies[t], mode)
+                chance = win_chance(spare, armies[t], mode)
                 if chance < CARD_CHANCE:
                     continue
                 attack = Attack(source, t, blitz=True, commit=spare)

@@ -15,7 +15,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 864 tests.
+players (6-player free-for-all by default) in `engine/`. There are 934 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -24,9 +24,10 @@ Python (below), and you can play a whole game on the map against five AI bots
 (random bots, GreedyBots or HeuristicBots). See
 [`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
-M4, baselines and evaluation, is under way. `GreedyBot`, a tournament script
-and `HeuristicBot` are done (results below): HeuristicBot is the bot that
-evolution will tune in M5, with hand-set weights for now.
+M4, baselines and evaluation, is under way. `GreedyBot`, a tournament script,
+`HeuristicBot` and `TurtleBot` are done (results below): HeuristicBot is the
+bot that evolution will tune in M5, with hand-set weights for now, retuned
+after my own game against it (below).
 
 ## Running it
 
@@ -39,7 +40,13 @@ python -m pytest                      # runs all the tests
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
 python eval/tournament.py --candidate greedy --field random --seeds 1000   # one bot v five, 6,000 games
 python eval/tournament.py --candidate heuristic --field greedy --seeds 1000
+python eval/tournament.py --candidate turtle --field heuristic --seeds 1000
 ```
+
+Besides wins, every tournament reports what happened at the table
+(`eval/table_stats.py`): continent bonuses broken per game and per 10
+rounds, how many turns a continent hold paid its bonus, and the share of
+attacks made while a runaway leader was ahead that went at the leader.
 
 To play in your browser, start the local server:
 
@@ -75,8 +82,14 @@ ring. Click one, then use the panel on the right:
 
 **Players** lists everyone strongest first (most troops, then most
 territories), with their territories, troops, the armies they'd get next turn
-and their cards; the leader is marked. Big stacks have bigger markers. With
-**Animations** on, each attack's losses float up from the two territories, a
+and their cards; the leader is marked. Under it, every continent with its
+bonus, who holds it whole and since which round. On the map, a continent
+someone holds whole gets an outline in their colour with a label like
+"+5 Bot 4". (`map.json` only has the markers' centres, so the outline is a
+padded shape round the continent's markers; where it would reach another
+continent's marker, that continent gets thick rings round its own markers
+instead. With the current calibration every continent gets an outline.) Big
+stacks have bigger markers. With **Animations** on, each attack's losses float up from the two territories, a
 captured territory flashes in its new owner's colour, and a knockout gets a
 banner. Untick it, or add `?animations=0`, to turn them off.
 
@@ -164,7 +177,7 @@ come out the same on any computer.
 
 ## Bots and results
 
-Three bots so far, all in `bots/`:
+Four bots so far, all in `bots/`:
 
 - **`RandomBot`** picks a random legal move.
 - **`GreedyBot`** follows a few fixed rules. It trades whenever it can,
@@ -175,27 +188,44 @@ Three bots so far, all in `bots/`:
   (60%) to earn a card. It prefers knocking players out, its target
   continent and weakly held territories. Finally it fortifies its biggest
   interior stack to its most threatened border.
+- **`TurtleBot`** plays the strategy that beat five HeuristicBots in my own
+  game (below): it takes the easiest small continent (Australia, else South
+  America), stacks all its armies on that continent's most threatened
+  border and waits. It attacks only to take its home continent (at a 80%
+  win chance or better), to earn a card (one capture with as few troops as
+  give a 90% chance, moving in the fewest so the stack stays home), when a
+  knockout chain is on (a weak player whose cards and its own make a trade
+  straight away), or to break out: once its stack is at least 40 troops and
+  four times the enemy armies next to it, it sweeps out with it for the
+  rest of the turn.
 - **`HeuristicBot`** weighs up each move. At every decision it lists a few
   candidates (each set to trade; all its armies on one front-line territory,
   or split between the best two; a blitz for each attack it could make; and
-  so on), scores each as a weighted sum of 35 named features, and plays the
+  so on), scores each as a weighted sum of 41 named features, and plays the
   best. The features, in `bots/features.py`, cover the board (continent
   progress, the exact Balanced Blitz win chance and expected losses, how
   exposed its borders are, what a trade pays), threats and the leader (how
   strong each opponent is, how close anyone is to winning), knockout chains
   (weak players holding many cards), greed limits (thin borders after an
-  attack, becoming the obvious leader too early) and relationships. For the
+  attack, becoming the obvious leader too early, breaking the bonus of
+  someone who can hit back hard) and relationships. For the
   relationships it keeps a memory (`bots/memory.py`) of what every player has
   done to every other: attacks (fading each round), territories taken,
-  quiet borders that count as truces, broken truces and broken continent
-  bonuses. The memory uses only what anyone at the table can see, so never
+  quiet borders that count as truces, broken truces, broken continent
+  bonuses (and when), and how many turns each player has left another's
+  bonus alone while able to break it. The memory uses only what anyone at the table can see, so never
   another player's cards. `explain()` says which features decided its last
   big move. Its weights are a JSON file of named numbers. `DEFAULT`, the
   hand-set weights, stacks its armies, attacks with good odds for a reason
   (a card, a continent, a knockout that pays in cards), leaves quiet
-  neighbours alone, hits back mildly and clearly prefers attacking a runaway
-  leader. They were chosen on other seeds (10000 and up) than the ones
-  reported below.
+  neighbours alone, hits back mildly and prefers attacking a runaway
+  leader. Since my own game against it (below) it also leaves alone the
+  continent bonus of a player who has left its own alone, thinks twice
+  before breaking the bonus of someone who can hit back, avoids fighting
+  other players while one runs away with the game, builds up next to the
+  leader's biggest stack and doesn't leave weak players holding cards for
+  the leader to knock out. The weights were chosen on other seeds (10000
+  and up) than the ones reported below.
 
 `eval/tournament.py` plays **one bot against five copies of another**. For
 every seed the bot plays six games, one from each seat, all from the same
@@ -203,8 +233,9 @@ deal, so the luck of the deal and of the turn order evens out. Every bot
 meets the same deals. Chance in 6-player FFA is a 16.7% win rate and an
 average finishing position of 3.5 (1 is first, 6 last). Seeds 0 to 999, so
 6,000 games each, run on 2026-12-08 after the fix to trading after a
-knockout; the GreedyBot and HeuristicBot rows were run again the same day
-once bot decisions became the same on every computer (above):
+knockout; the GreedyBot rows were run again the same day once bot decisions
+became the same on every computer (above), and the HeuristicBot and
+TurtleBot rows after M4 step 3 retuned HeuristicBot's weights (below):
 
 | One bot v five | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
 |---|---|---|---|---|---|
@@ -212,9 +243,12 @@ once bot decisions became the same on every computer (above):
 | GreedyBot v 5 RandomBots | 5,544 | **92.4%** (91.7% to 93.0%) | 3 (0.1%) | **1.23** (1.21 to 1.25) | 20.0 |
 | GreedyBot v 5 GreedyBots | 1,011 | 16.9% (15.9% to 17.8%) | 0 | 3.52 (3.48 to 3.56) | 17.8 |
 | RandomBot v 5 GreedyBots | 0 | **0%** (0% to 0.06%) | 0 | **5.29** (5.26 to 5.32) | 16.7 |
-| HeuristicBot v 5 RandomBots | 5,992 | **99.9%** (99.7% to 99.9%) | 0 | **1.00** (1.00 to 1.01) | 10.9 |
-| HeuristicBot v 5 GreedyBots | 3,483 | **58.1%** (56.8% to 59.3%) | 0 | **2.22** (2.18 to 2.26) | 19.6 |
-| HeuristicBot v 5 HeuristicBots | 965 | 16.1% (15.2% to 17.0%) | 0 | 3.51 (3.47 to 3.55) | 44.1 |
+| HeuristicBot v 5 RandomBots | 5,995 | **99.9%** (99.8% to 100.0%) | 0 | **1.00** (1.00 to 1.01) | 11.0 |
+| HeuristicBot v 5 GreedyBots | 3,341 | **55.7%** (54.4% to 56.9%) | 0 | **2.29** (2.24 to 2.33) | 20.3 |
+| HeuristicBot v 5 HeuristicBots | 980 | 16.3% (15.4% to 17.3%) | 41 (0.7%) | 3.47 (3.42 to 3.51) | 53.0 |
+| TurtleBot v 5 RandomBots | 5,378 | **89.6%** (88.8% to 90.4%) | 1 (0.0%) | **1.16** (1.15 to 1.17) | 32.3 |
+| TurtleBot v 5 GreedyBots | 478 | **8.0%** (7.3% to 8.7%) | 43 (0.7%) | 3.36 (3.32 to 3.40) | 23.5 |
+| TurtleBot v 5 HeuristicBots | 545 | **9.1%** (8.4% to 9.8%) | 197 (3.3%) | **3.71** (3.66 to 3.75) | 55.3 |
 
 The RandomBot and GreedyBot mirrors land on chance, as they should with six
 identical bots; on 2,000 other seeds (12,000 games) the GreedyBot mirror gives
@@ -235,23 +269,96 @@ against GreedyBots 58.3%. The HeuristicBot mirror and HeuristicBot against
 RandomBots changed in only 2 and 1 of their 6,000 games, with the same
 results.
 
-HeuristicBot, with its hand-set `DEFAULT` weights, wins 58% of its games
-against five GreedyBots, three and a half times chance, and its average
-finishing position is 2.2. It wins from every place in the turn order, from
-64% when it moves first to 51% when it moves last. Against random play it lost 8 games
-in 6,000. Among six HeuristicBots the win rate is chance again, as it should
-be, and no game was drawn, but their games last more than twice as long as
-GreedyBots' (44 rounds), because they don't attack without a reason and
-leave quiet neighbours alone.
+HeuristicBot, with its hand-set `DEFAULT` weights, wins 56% of its games
+against five GreedyBots, more than three times chance, and its average
+finishing position is 2.3. It wins from every place in the turn order, from
+62% when it moves first to 48% when it moves last. Against random play it
+lost 5 games in 6,000. Among six HeuristicBots the win rate is chance again,
+as it should be, but their games last nearly three times as long as
+GreedyBots' (53 rounds, 0.7% drawn), because they don't attack without a
+reason, leave quiet neighbours alone and leave alone the bonuses of players
+who leave theirs alone. Before M4 step 3 these rows were 58.1% against
+GreedyBots, 99.9% against RandomBots and 16.1% in the mirror with no draws
+and 44 rounds.
+
+TurtleBot, my own strategy as a bot, beats random play 90% of the time but
+does badly against both kinds of bot (8% against GreedyBots, 9% against
+HeuristicBots): sitting on Australia and waiting only pays if the others
+weaken each other for long enough, and against GreedyBots games last only
+24 rounds. It plays my strategy more rigidly than I did.
+
+### What my game against HeuristicBots taught them (M4 step 3)
+
+I played five HeuristicBots and won in round 18 by sitting in Australia,
+never attacking, while the bots broke each other's continent bonuses 17
+times in 16 rounds. They often ranked me the leader, yet made only 1 of 42
+attacks on me, because my borders were stacked; then I swept out with a
+stack of 51. So the bots got six new features (`bonus_retaliation`,
+`bonus_truce`, `feeds_leader`, `contain_leader`, `leaves_prey`, and
+`continent_progress` split into `continent_income` and
+`continent_holdable`), their memory now records bonus breaks and how long
+each player has left another's bonus alone while able to break it, and
+`TurtleBot` plays my strategy so the bots can be measured against it.
+
+The new weights were set by hand on tuning seeds (10000 and up). Before
+uses the old weights (`heuristic_v1` in the tournament script, which plays
+exactly the old games); after is the new `DEFAULT`. Seeds 0 to 999, 6,000
+games each, 2026-12-08:
+
+| | Before | After |
+|---|---|---|
+| **TurtleBot v 5 HeuristicBots:** TurtleBot's win rate | 12.3% (11.5% to 13.1%) | **9.1%** (8.4% to 9.8%) |
+| TurtleBot's finishing position | 3.43 | 3.71 |
+| **HeuristicBot v 5 GreedyBots:** win rate | 58.1% (56.8% to 59.3%) | 55.7% (54.4% to 56.9%) |
+| **Six HeuristicBots:** bonus breaks a game | 68.0 (15.4 per 10 rounds) | 58.3 (11.0 per 10 rounds) |
+| Turns a continent hold pays its bonus | 1.06 (13% pay 3 or more) | **2.06** (22% pay 3 or more) |
+| Attacks made while a runaway leader was ahead that went at the leader | 64.8% (50.0% by chance) | 62.7% (48.6% by chance) |
+| Rounds a game | 44.1 | 53.0 |
+| Draws (200 rounds) | 0 | 41 (0.7%) |
+| **At TurtleBot's table:** bonus breaks per 10 rounds | 13.0 | 9.4 |
+| Turns a continent hold pays | 1.37 | 2.63 |
+| Attacks on a runaway leader | 64.1% (52.2% by chance) | 65.3% (51.9% by chance) |
+| Rounds a game, draws | 41.4, none | 55.3, 197 (3.3%) |
+
+A runaway leader is one at least 25% stronger than the next player; "by
+chance" is the share of each attacker's possible targets that were the
+leader's.
+
+What changed:
+
+- **TurtleBot wins a quarter less often**, 9.1% against 12.3%. It was
+  already below chance (16.7%) against the old weights, as it plays my
+  strategy more rigidly than I did, but the bots now beat it clearly more
+  often.
+- **Bonuses last.** Six HeuristicBots break 29% fewer bonuses per 10 rounds,
+  and a continent hold pays its bonus twice as many times.
+- **The bonus truce did most of it.** Leaving alone the bonus of a player
+  who has left yours alone (tit-for-tat on bonuses) was the one feature
+  that clearly hurt TurtleBot. Raising its weight from -1 to -2, with
+  nothing else changed, more than halved TurtleBot's win rate on the tuning
+  seeds (13.7% to 6.0%), but it also turned 12% to 20% of games into
+  200-round draws, so `DEFAULT` uses -1.5. It costs nothing against
+  GreedyBots, which hardly ever leave a bonus alone: their results didn't
+  change at all.
+- **Attacks on a runaway leader** stay about 14 points above chance, as
+  before. On its own, `feeds_leader` (don't fight others while someone runs
+  away) at -20 raised them by about 5 points on the tuning seeds, but the
+  bonus truce also spares a leader who leaves your bonus alone, and at -20
+  it cost too many wins against GreedyBots; at -12 with the rest, the share
+  ends up where it was.
+- **The cost:** 2.4 points against GreedyBots (55.7%, still above the 55%
+  target), and longer games: 53 rounds instead of 44, with 0.7% drawn.
+  Long games are fine: in strong FFA play games stalemate until someone
+  picks a kingmaker.
 
 ## How it's organised
 
 | Folder | What's in it |
 |---|---|
 | `engine/` | The game rules, in pure Python and numpy, so the same code runs in training, tests and the browser (through Pyodide) |
-| `bots/` | Players: random, greedy, evolved and neural |
+| `bots/` | Players: random, greedy, turtle, heuristic (to be evolved) and later neural |
 | `training/` | Evolution and self-play training scripts |
-| `eval/` | Tournaments, and win rates with confidence intervals |
+| `eval/` | Tournaments: win rates with confidence intervals, plus bonus breaks, continent holds and attacks on a runaway leader |
 | `tests/` | A pytest test for every rule |
 | `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
 | `scripts/` | Helper scripts: building and serving the web page, checking it in Chrome, replaying game logs |
@@ -304,6 +411,25 @@ features in plain Python, including the best attack it could make after
 each placement or fortify. The engine's own work is under a tenth of that.
 With one HeuristicBot at a table of GreedyBots, one core plays 34.4 games a
 second (600 games); against five RandomBots, 58.
+
+**After M4 step 3 (2026-12-08) they are slower.** Six HeuristicBots with
+the retuned `DEFAULT` play **3.3 games a second on one core** (600 games)
+and 17.0 on 6 cores (6,000 games, the most cores tournaments now use). Their
+games are longer, 53 rounds and about 2,100 moves, and each move costs
+about 140 microseconds instead of 75: the new features cost about a quarter
+more on every move (the old weights on the new code play 5.5 games a
+second, 93 microseconds a move), and the longer games grow bigger stacks,
+so more battles need a new exact odds table (about a quarter of the time).
+Making this faster is a job for later.
+
+**Long stalemates.** In a 200-round stalemate the stacks reach thousands of
+troops, and the exact odds table for every battle a bot weighs up used to
+take 10 to 30 ms to build: one such game took over a minute. Since M4 step
+3, bots look up the odds for stacks of 256 or more rounded by under 1%
+(`bots/odds.py`), so nearby stack sizes share one table, and the exact table
+stops once every battle has ended instead of running through empty steps
+(bit-for-bit the same table). Such a game now takes about 20 seconds. Real
+battles still use the exact table for the real numbers.
 
 In the browser, the same Python runs at about half the speed it does on the
 Mac. Both sides

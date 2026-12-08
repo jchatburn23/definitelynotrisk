@@ -25,6 +25,15 @@ sits in:
   by ``GRUDGE_DECAY``.
 - ``bonuses_broken[a][b]``: times ``a`` took a territory from a continent
   ``b`` owned whole, breaking its bonus. Fades by ``GRUDGE_DECAY``.
+- ``last_bonus_break[a][b]``: the round in which ``a`` last broke ``b``'s
+  continent bonus, or None if it never has.
+- ``bonus_respect[a][b]``: turns in which ``a`` left ``b``'s continent bonus
+  alone while able to break it: when ``a`` ended its attacks, ``b`` owned a
+  whole continent, ``a`` had a stack next to it with at least an
+  ``ABLE_CHANCE`` blitz chance of taking one of its territories, and ``a``
+  hadn't attacked any continent ``b`` owned whole that turn. Any attack by
+  ``a`` on a continent ``b`` owns whole sets it back to 0, whether or not
+  it breaks the bonus. It doesn't fade: it's a record of the whole game.
 - ``broken_this_turn``: players whose continent bonus the player whose turn
   it is has broken so far this turn.
 - ``income[p]``: armies player ``p`` received in their last turn:
@@ -38,10 +47,10 @@ Python only, so it can run in the browser.
 
 from __future__ import annotations
 
-from engine.actions import Attack, TradeCards
-from engine.map_classic import BORDERS, CONTINENT_TERRITORIES, TERRITORY_CONTINENT
+from engine.actions import Attack, EndAttack, TradeCards
+from engine.map_classic import BORDERS, CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT
 
-from bots.features import board_stats
+from bots.features import blitz_stats, board_stats
 
 #: Attacks fade by this much each round (a half-life of about 2 rounds).
 DECAY = 0.7
@@ -50,6 +59,9 @@ DECAY = 0.7
 GRUDGE_DECAY = 0.9
 #: A shared border quiet for this many turns (of either player) is a truce.
 TRUCE_TURNS = 4
+#: A player is able to break a continent bonus if one of their stacks has at
+#: least this blitz chance of taking a territory of it.
+ABLE_CHANCE = 0.5
 
 _CONTINENT_OF = TERRITORY_CONTINENT.tolist()
 
@@ -85,6 +97,8 @@ class Memory:
         self.quiet = [[0] * n for _ in range(n)]
         self.truces_broken = _table(n)
         self.bonuses_broken = _table(n)
+        self.last_bonus_break: list[list[int | None]] = [[None] * n for _ in range(n)]
+        self.bonus_respect = [[0] * n for _ in range(n)]
         self.broken_this_turn: set[int] = set()
         self.income: list[int | None] = [None] * n
         self.leader: int | None = None
@@ -95,6 +109,7 @@ class Memory:
         self._turn_income = 0
         self._targets: set[int] = set()  # territories attacked
         self._attacked: set[int] = set()  # players attacked
+        self._bonus_attacked: set[int] = set()  # players whose whole continent was attacked
 
     def observe(self, before, action, after) -> None:
         """Record one move: ``before`` is the state it was made in, ``after``
@@ -106,6 +121,8 @@ class Memory:
         kind = type(action)
         if kind is Attack:
             self._attack(before, action, after)
+        elif kind is EndAttack:
+            self._respect(before)
         elif kind is TradeCards:
             # The armies to place, plus the +2 bonus placed straight away.
             self._turn_income += after.armies_to_place - before.armies_to_place
@@ -124,12 +141,37 @@ class Memory:
                 self.truces_broken[a][b] += 1.0
             self.quiet[a][b] = self.quiet[b][a] = 0
         self._attacked.add(b)
+        owners = before.owners
+        whole = all(owners[t] == b for t in CONTINENT_TERRITORIES[_CONTINENT_OF[target]])
+        if whole:
+            self._bonus_attacked.add(b)
+            self.bonus_respect[a][b] = 0
         if after.owners[target] == a:  # captured
             self.taken[a][b] += 1.0
-            owners = before.owners
-            if all(owners[t] == b for t in CONTINENT_TERRITORIES[_CONTINENT_OF[target]]):
+            if whole:
                 self.bonuses_broken[a][b] += 1.0
+                self.last_bonus_break[a][b] = before.round
                 self.broken_this_turn.add(b)
+
+    def _respect(self, state) -> None:
+        """The player ending their attacks has left alone the bonus of every
+        player whose whole continent they could have attacked with at least
+        ``ABLE_CHANCE`` and didn't attack at all this turn."""
+        a = state.current_player
+        owners, armies, mode = state.owners.tolist(), state.armies.tolist(), state.rules.dice_mode
+        respected = set()
+        for members in CONTINENT_TERRITORIES:
+            b = owners[members[0]]
+            if b == a or b in respected or b in self._bonus_attacked or any(owners[t] != b for t in members):
+                continue
+            if any(
+                owners[s] == a and armies[s] >= 2 and blitz_stats(armies[s] - 1, armies[t], mode)[0] >= ABLE_CHANCE
+                for t in members
+                for s in NEIGHBOURS[t]
+            ):
+                respected.add(b)
+        for b in respected:
+            self.bonus_respect[a][b] += 1
 
     def _end_turn(self, before, after) -> None:
         p = before.current_player
@@ -159,6 +201,7 @@ class Memory:
 
         self._targets = set()
         self._attacked = set()
+        self._bonus_attacked = set()
         self.broken_this_turn = set()
         self._turn_income = after.armies_to_place  # the next player's reinforcements
 
@@ -178,6 +221,8 @@ class Memory:
             "quiet": [list(r) for r in self.quiet],
             "truces_broken": [list(r) for r in self.truces_broken],
             "bonuses_broken": [list(r) for r in self.bonuses_broken],
+            "last_bonus_break": [list(r) for r in self.last_bonus_break],
+            "bonus_respect": [list(r) for r in self.bonus_respect],
             "broken_this_turn": sorted(self.broken_this_turn),
             "income": list(self.income),
             "leader": self.leader,

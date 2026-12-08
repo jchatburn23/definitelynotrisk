@@ -165,6 +165,19 @@ def test_small_true_random_tables_worked_out_by_hand():
     assert dfn == pytest.approx([161 / 216, 55 / 216 * 21 / 36], abs=1e-15)
 
 
+@pytest.mark.parametrize(
+    "attackers, defenders",
+    [(1, 1), (3, 2), (17, 16), (16, 17), (48, 50), (255, 3), (300, 300), (1000, 7), (7, 1000), (3700, 5), (5, 3700), (4096, 200), (150, 4000)],
+)
+def test_stopping_early_gives_exactly_the_same_table(attackers, defenders):
+    # Once every line is empty the loop stops; the table must not change at
+    # all, not even in its last binary digit, so games stay the same.
+    early = b._true_random_table(attackers, defenders)
+    full = b._true_random_table(attackers, defenders, stop_early=False)
+    for x, y in zip(early, full):
+        assert np.array_equal(x, y)
+
+
 SIZES = [(a, d) for a in range(1, 41) for d in range(1, 41)] + [(200, 3), (3, 200), (300, 300)]
 
 

@@ -60,6 +60,9 @@ OUTCOME_POWER = 1.8
 # memory stays bounded even if a game produces huge armies.
 _CACHE_SIZE = 1 << 14
 
+# How often (in lines) the exact table checks whether every battle has ended.
+_CHECK_EVERY = 16
+
 
 # ---------------------------------------------------------------------------
 # One round of dice
@@ -144,7 +147,7 @@ _P_ATTACKER_LOSES_2 = float(_ODDS_3V2[2, 0])
 # ---------------------------------------------------------------------------
 
 
-def _true_random_table(attackers: int, defenders: int) -> tuple[np.ndarray, np.ndarray]:
+def _true_random_table(attackers: int, defenders: int, stop_early: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """Exact chance of every final result with true-random dice (section 4.7, step 0).
 
     Returns ``(att_win, def_win)``: ``att_win[i]`` is the chance the attacker
@@ -158,6 +161,14 @@ def _true_random_table(attackers: int, defenders: int) -> tuple[np.ndarray, np.n
     on line ``s`` only passes its chance on to lines ``s - 1`` and
     ``s - 2``, so only three lines need to be held in memory at once. That
     keeps even battles of thousands of troops cheap.
+
+    In a lopsided battle (3,700 troops against 5, say) the chance of the
+    longest ways it could go becomes so small that it rounds to exactly 0
+    after a few hundred rounds, and from then on every line is empty. With
+    ``stop_early`` (the default) the loop stops there, checking every
+    ``_CHECK_EVERY`` lines, instead of copying zeros all the way down to
+    line 1. The table comes out exactly the same, bit for bit
+    (tests/test_battle.py), in about a third of the time.
     """
     A, D = attackers, defenders
     att_win = np.zeros(A)
@@ -200,6 +211,11 @@ def _true_random_table(attackers: int, defenders: int) -> tuple[np.ndarray, np.n
                     lines[(s - al - dl) % 3][a - al] += p * chance
 
         line[:] = 0.0  # this array is reused for line s - 3
+
+        # Only lines s - 1 and s - 2 can still hold any chance. If both are
+        # empty, every battle has ended and the rest would only copy zeros.
+        if stop_early and s % _CHECK_EVERY == 0 and not (lines[(s - 1) % 3].any() or lines[(s - 2) % 3].any()):
+            break
 
     return att_win, def_win
 

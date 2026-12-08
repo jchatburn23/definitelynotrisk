@@ -6,9 +6,9 @@ Silicon, Python 3.12, numpy 2.x) and are stored here, so running these tests
 on another computer (Linux, Windows, another numpy) checks that the bots and
 the engine make exactly the same decisions there.
 
-The games use ``eval/tournament.py``'s seeding, with the candidate in seat 0:
-the engine's rng is ``default_rng(seed)`` and the bots' rngs come from
-``SeedSequence(seed).spawn(36)`` (``make_players``).
+The games use ``eval/tournament.py``'s seeding and bot names, with the
+candidate in seat 0: the engine's rng is ``default_rng(seed)`` and the bots'
+rngs come from ``SeedSequence(seed).spawn(36)`` (``make_players``).
 
 Bot decisions use win chances rounded to 12 decimal places and treat scores
 within 1e-9 as ties; without that, about half the GreedyBot games below came
@@ -40,6 +40,9 @@ def fingerprint(summary: dict) -> str:
 
 # (candidate, field, seed) -> fingerprint, made on the Mac on 2026-12-08.
 # A failing test prints the game's finishing order, rounds and moves.
+# heuristic_v1 is HeuristicBot with the M4 step 2 weights (DEFAULT_V1): these
+# are the fingerprints first made for "heuristic" before M4 step 3 retuned
+# DEFAULT, and they still match, so the old games are unchanged.
 FINGERPRINTS = {
     # GreedyBot mirror
     ("greedy", "greedy", 0): "8dc33a31a5b5ba270823da9ab9e2c7eabf3ff916e91c37d768ba46bf217c306a",
@@ -48,16 +51,31 @@ FINGERPRINTS = {
     ("greedy", "greedy", 3): "c2ed73ea8b2964aa36c3fec1cb0b4491b1817eb1834332663c484b9a9c1ed5c5",
     ("greedy", "greedy", 4): "24efff4974ac0bfe2f232929f6c1225e3aa4fb677aab8a681179b1c5d4c90a08",
     ("greedy", "greedy", 5): "a0024f871b80e44a1d17db42dfaa082855d9bc5b996131953a679e8a24bd7ce7",
-    # HeuristicBot v 5 GreedyBots
-    ("heuristic", "greedy", 0): "ff2d07205774ad0df7a3dbd0a5c87be4970158cea2543a81d7a9c2cd618f05e6",
-    ("heuristic", "greedy", 1): "e47e131d4ae1d14cedcee6a556fb491de1b79919211c3b29feb8cf8b410f18d3",
-    ("heuristic", "greedy", 2): "37001f6f9696694a1b6eb8ca0a630341e881929cb9d8b2b4b80101b20c4b7f2d",
-    ("heuristic", "greedy", 3): "4280f6a5100ddc8d4077e912be9d07f1b87de54fccc43bdd814890aac00ebab9",
-    ("heuristic", "greedy", 4): "818d2c2ed3f9edbc9ad82e7dc175fe52d18d4c2b2615aa0a7374d1fe92795993",
-    ("heuristic", "greedy", 5): "a3549e854c0dbb7867fa630ae9c4f331393e5c882a503d54e53d99c97446beab",
-    # HeuristicBot mirror
-    ("heuristic", "heuristic", 0): "742600c7627a3be8ebb6555ee0800248adcf32c1261521492106086c41014a8b",
-    ("heuristic", "heuristic", 1): "3ed67c34d4fca41d2240e809a00cdb9b29c3a3be4f0cc9224d2401b8f3c881c6",
+    # HeuristicBot (v1 weights) v 5 GreedyBots
+    ("heuristic_v1", "greedy", 0): "ff2d07205774ad0df7a3dbd0a5c87be4970158cea2543a81d7a9c2cd618f05e6",
+    ("heuristic_v1", "greedy", 1): "e47e131d4ae1d14cedcee6a556fb491de1b79919211c3b29feb8cf8b410f18d3",
+    ("heuristic_v1", "greedy", 2): "37001f6f9696694a1b6eb8ca0a630341e881929cb9d8b2b4b80101b20c4b7f2d",
+    ("heuristic_v1", "greedy", 3): "4280f6a5100ddc8d4077e912be9d07f1b87de54fccc43bdd814890aac00ebab9",
+    ("heuristic_v1", "greedy", 4): "818d2c2ed3f9edbc9ad82e7dc175fe52d18d4c2b2615aa0a7374d1fe92795993",
+    ("heuristic_v1", "greedy", 5): "a3549e854c0dbb7867fa630ae9c4f331393e5c882a503d54e53d99c97446beab",
+    # HeuristicBot (v1 weights) mirror
+    ("heuristic_v1", "heuristic_v1", 0): "742600c7627a3be8ebb6555ee0800248adcf32c1261521492106086c41014a8b",
+    ("heuristic_v1", "heuristic_v1", 1): "3ed67c34d4fca41d2240e809a00cdb9b29c3a3be4f0cc9224d2401b8f3c881c6",
+    # HeuristicBot (DEFAULT, retuned in M4 step 3) v 5 GreedyBots
+    ("heuristic", "greedy", 0): "d4503a6c5e4e7e808443740f29a563478c17c01675e6608e2d81c32a840e4cde",
+    ("heuristic", "greedy", 1): "155ca8fd1d0679ad134a05f23617cff32e87db90159252efa722875f92f9d597",
+    ("heuristic", "greedy", 2): "f51f6046a73b04e0a0889b5882932d6996889bec71cb87edde3c45b587b53bc5",
+    ("heuristic", "greedy", 3): "095fba73d03f33d6c4f8203532fc23a67d7485dbbfff6c3e12eab5acb738ea43",
+    ("heuristic", "greedy", 4): "802a98a85f92c41822a82b71573e537c29f2fce3a45d21a3cabc25dc06b3b347",
+    ("heuristic", "greedy", 5): "9b09b7ece1ba519732c8da8b3c166c0de35897312dd21022d430e2b0c21ab177",
+    # HeuristicBot (DEFAULT) mirror
+    ("heuristic", "heuristic", 0): "e732043b01d6937f57c8b73639764684b11b2ae69606d14cd9396fa429a7d8fc",
+    ("heuristic", "heuristic", 1): "fa2370096f65e5d32b1a02dcdd3b9e1d109a4930ef86513f7f3ee9fc218840c4",
+    # TurtleBot v 5 HeuristicBots (DEFAULT), and v 5 GreedyBots
+    ("turtle", "heuristic", 0): "a04926ecf449170f6f80c2311fbf682a0dc50d45d1ffeae9bbe83079e68b2961",
+    ("turtle", "heuristic", 1): "8b211104044954317c3943e66515f6e554fc25fd8ff59cc29084432001f112af",
+    ("turtle", "greedy", 0): "d41505120c11e8b7ca2f31dd155ae81671198f8116f62b0b121613ee5a0cf65e",
+    ("turtle", "greedy", 1): "e4b5aad7a4eaeb217cbf926b4a02b0e4274d58cb9c101f597988d90ddd5ac23f",
 }
 
 

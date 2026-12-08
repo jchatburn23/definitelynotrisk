@@ -227,11 +227,54 @@ def test_in_the_trade_phase_the_hand_sets_are_the_sets_you_can_trade():
 
 def test_continent_owners():
     game = scene("reinforce", armies_to_place=3)
-    for t in m.CONTINENT_TERRITORIES[m.CONTINENT_INDEX["australia"]]:
+    australia = m.CONTINENT_TERRITORIES[m.CONTINENT_INDEX["australia"]]
+    for t in australia:
         own(game, t, 2, 1)
-    continents = {c["name"]: c for c in view(game)["continents"]}
-    assert continents["Australia"] == {"name": "Australia", "bonus": 2, "owner": 2}
-    assert continents["Asia"]["owner"] is None
+    v = view(game)
+    assert [c["id"] for c in v["continents"]] == list(m.CONTINENT_IDS)
+    continents = {c["name"]: c for c in v["continents"]}
+    assert continents["Australia"] == {
+        "id": "australia", "name": "Australia", "bonus": 2, "owner": 2, "since": None, "territories": list(australia),
+    }  # fmt: skip
+    assert continents["Asia"]["owner"] is None and continents["Asia"]["since"] is None
+    assert all(c["territories"] == list(m.CONTINENT_TERRITORIES[i]) for i, c in enumerate(v["continents"]))
+    assert sum(c["bonus"] for c in v["continents"]) == 24
+
+
+def test_continent_holders_follow_captures_and_say_since_when():
+    # You hold all of South America but Venezuela, and take it from Central America.
+    game = scene("attack")
+    south = m.CONTINENT_TERRITORIES[m.CONTINENT_INDEX["south_america"]]
+    for t in south:
+        own(game, t, 1, 1)
+    for t in south[1:]:
+        own(game, t, 0, 2)
+    own(game, m.TERRITORY_INDEX["central_america"], 0, 30)
+    game.state.round = 7
+    assert view(game)["continents"][1]["owner"] is None
+    reply = act(game, type="attack", source=m.TERRITORY_INDEX["central_america"], target=south[0], blitz=True)
+    assert reply["ok"] and reply["view"]["owners"][south[0]] == 0
+    held = reply["view"]["continents"][1]
+    assert (held["name"], held["owner"], held["since"], held["bonus"]) == ("South America", 0, 7, 2)
+    # Every holder matches the board.
+    for c in reply["view"]["continents"]:
+        owners = {reply["view"]["owners"][t] for t in c["territories"]}
+        assert c["owner"] == (owners.pop() if len(owners) == 1 else None)
+
+
+def test_a_continent_dealt_whole_is_held_since_round_1(monkeypatch):
+    real_new_game = bridge.new_game
+
+    def deal_australia_to_seat_2(rules, rng):
+        state = real_new_game(rules, rng)
+        for t in m.CONTINENT_TERRITORIES[m.CONTINENT_INDEX["australia"]]:
+            state.owners[t] = 2
+        return state
+
+    monkeypatch.setattr(bridge, "new_game", deal_australia_to_seat_2)
+    continents = view(HumanGame(0))["continents"]
+    assert (continents[5]["owner"], continents[5]["since"]) == (2, 1)
+    assert all(c["since"] is None for c in continents if c["owner"] is None)
 
 
 def test_bots_move_until_it_is_your_turn_then_wait():

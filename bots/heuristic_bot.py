@@ -53,6 +53,8 @@ from bots.features import (
     EXPECTED_LOSSES,
     FEATURE_GROUPS,
     FEATURE_NAMES,
+    FEEDS_LEADER,
+    LEAVES_PREY,
     MY_KNOCKOUT_RISK,
     NUM_FEATURES,
     THIN_AFTER,
@@ -84,6 +86,17 @@ from engine.state import GameState
 #: armies on the front line, and guard continents it owns. Then mild
 #: reciprocity (leave quiet neighbours alone, hit back at aggressors) and a
 #: clear preference for attacking a runaway leader.
+#:
+#: M4 step 3 (2026-12-08) added what my game against HeuristicBots showed:
+#: leave alone the bonus of a player who has left mine alone (bonus_truce,
+#: the strongest change: it alone halved TurtleBot's win rate, but at -2 it
+#: also turned 12-20% of games into 200-round draws, so -1.5), think twice
+#: before breaking the bonus of someone who can hit back (bonus_retaliation),
+#: don't fight non-leaders while someone runs away (feeds_leader, -20 cost
+#: too much against GreedyBots), build up next to the leader's biggest stack
+#: (contain_leader), and don't leave weak players with cards for the leader
+#: to knock out (leaves_prey). continent_income stays 0: valuing big bonuses
+#: made TurtleBot win more.
 DEFAULT: dict[str, float] = {
     # Decisions
     "attack": -1.6,
@@ -93,7 +106,8 @@ DEFAULT: dict[str, float] = {
     "win_chance": 1.0,
     "expected_losses": -4.0,
     "expected_kills": 0.3,
-    "continent_progress": 5.0,
+    "continent_income": 0.0,
+    "continent_holdable": 5.0,
     "takes_continent": 3.0,
     "breaks_continent": 1.0,
     "earns_card": 0.7,
@@ -110,21 +124,81 @@ DEFAULT: dict[str, float] = {
     "press_win": 0.8,
     "removes_threat": 0.6,
     "defend_continent": 3.0,
+    "feeds_leader": -12.0,
+    "contain_leader": 2.0,
     # Knockout chains
     "knockout": 0.4,
     "knockout_cards": 0.8,
     "prey": 0.4,
     "my_knockout_risk": -1.0,
+    "leaves_prey": -1.5,
     # Greed limits
     "thin_after": -1.0,
     "bonus_breaks": -0.3,
     "becomes_leader": -0.3,
+    "bonus_retaliation": -0.4,
     # Relationships
     "truce_partner": -0.3,
     "hit_back": 0.25,
     "grudge": 0.15,
     "ongoing_war": 0.1,
     "join_in": 0.3,
+    "bonus_truce": -1.5,
+    "kingmaking": -0.5,
+}
+
+#: The hand-set weights from M4 step 2 (2026-12-08), before the features
+#: from the game against HeuristicBots (M4 step 3) were added: every new
+#: feature 0, and continent_holdable is the old continent_progress. They play
+#: exactly the same games as the bot did then (tests/test_reproducible.py).
+#: Kept for comparison (eval/tournament.py's ``heuristic_v1``).
+DEFAULT_V1: dict[str, float] = {
+    # Decisions
+    "attack": -1.6,
+    "fortify": -0.05,
+    "trade": 0.0,
+    # Board
+    "win_chance": 1.0,
+    "expected_losses": -4.0,
+    "expected_kills": 0.3,
+    "continent_income": 0.0,
+    "continent_holdable": 5.0,
+    "takes_continent": 3.0,
+    "breaks_continent": 1.0,
+    "earns_card": 0.7,
+    "border_exposure": -0.3,
+    "stack": 1.0,
+    "trade_armies": 1.0,
+    "cards_held": -0.1,
+    "spends_wild": -0.05,
+    # Threats and the leader
+    "target_strength": 0.4,
+    "target_income": 0.1,
+    "target_closeness": 0.5,
+    "leader_gap": 1.0,
+    "press_win": 0.8,
+    "removes_threat": 0.6,
+    "defend_continent": 3.0,
+    "feeds_leader": 0.0,
+    "contain_leader": 0.0,
+    # Knockout chains
+    "knockout": 0.4,
+    "knockout_cards": 0.8,
+    "prey": 0.4,
+    "my_knockout_risk": -1.0,
+    "leaves_prey": 0.0,
+    # Greed limits
+    "thin_after": -1.0,
+    "bonus_breaks": -0.3,
+    "becomes_leader": -0.3,
+    "bonus_retaliation": 0.0,
+    # Relationships
+    "truce_partner": -0.3,
+    "hit_back": 0.25,
+    "grudge": 0.15,
+    "ongoing_war": 0.1,
+    "join_in": 0.3,
+    "bonus_truce": 0.0,
     "kingmaking": -0.5,
 }
 
@@ -216,21 +290,31 @@ class _Scorer:
     def __init__(self, w: list, ctx: Context) -> None:
         self.w = w
         self.ctx = ctx
-        self._targets: dict[int, tuple[float, float]] = {}
+        self._targets: dict[int, tuple[float, float, float]] = {}
         self._offence: dict[tuple[int, int], tuple[float, int | None]] = {}
         self._base: list | None = None
         self._best_now: float | None = None
         self.w_losses, self.w_kills = w[EXPECTED_LOSSES], w[EXPECTED_KILLS]
         self.w_thin, self.w_risk = w[THIN_AFTER], w[MY_KNOCKOUT_RISK]
+        self.w_feeds, self.w_leaves = w[FEEDS_LEADER], w[LEAVES_PREY]
 
     def attack(self, target: int, attackers: int) -> float:
         """The score of a blitz on ``target`` with ``attackers`` troops."""
         uv = self._targets.get(target)
         if uv is None:
             U, V = self.ctx.target_terms(target)
-            uv = self._targets[target] = (_dot(self.w, U), _dot(self.w, V))
-        win, losses, kills, thin, risk = self.ctx.attack_extras(target, attackers)
-        return uv[0] + win * (uv[1] + self.w_thin * thin) + self.w_losses * losses + self.w_kills * kills + self.w_risk * risk
+            # expected_losses and feeds_leader both scale with my losses.
+            loss = self.w_losses + self.w_feeds * self.ctx.feeds(self.ctx.owners[target])
+            uv = self._targets[target] = (_dot(self.w, U), _dot(self.w, V), loss)
+        win, losses, kills, thin, risk, leaves = self.ctx.attack_extras(target, attackers)
+        return (
+            uv[0]
+            + win * (uv[1] + self.w_thin * thin)
+            + uv[2] * losses
+            + self.w_kills * kills
+            + self.w_risk * risk
+            + self.w_leaves * leaves
+        )
 
     def offence(self, t: int, armies: int) -> tuple[float, int | None]:
         """``(score, target)`` of the best attack ``t`` could make holding

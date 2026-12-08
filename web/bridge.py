@@ -80,8 +80,11 @@ from engine.game import (
 )
 from engine.map_classic import (
     CONTINENT_BONUS,
+    CONTINENT_IDS,
     CONTINENT_MASK,
     CONTINENT_NAMES,
+    CONTINENT_TERRITORIES,
+    NEIGHBOURS,
     NUM_CONTINENTS,
     NUM_TERRITORIES,
     TERRITORY_CONTINENT,
@@ -170,12 +173,17 @@ def versions() -> str:
 
 
 def territories() -> str:
-    """The 42 territories in index order, as JSON: id, display name and
-    continent. The pages take every name from here, so no map data is
-    written into them (CLAUDE.md section 9)."""
+    """The 42 territories in index order, as JSON: id, display name,
+    continent and neighbours (indices). The pages take every name and border
+    from here, so no map data is written into them (CLAUDE.md section 9)."""
     return json.dumps(
         [
-            {"id": TERRITORY_IDS[i], "name": TERRITORY_NAMES[i], "continent": CONTINENT_NAMES[TERRITORY_CONTINENT[i]]}
+            {
+                "id": TERRITORY_IDS[i],
+                "name": TERRITORY_NAMES[i],
+                "continent": CONTINENT_NAMES[TERRITORY_CONTINENT[i]],
+                "neighbours": list(NEIGHBOURS[i]),
+            }
             for i in range(NUM_TERRITORIES)
         ]
     )
@@ -230,6 +238,8 @@ class HumanGame:
         self.state = new_game(self.rules, self.rng)
         self.actions: list[dict] = []  # {"seat", "action"} for every move, in order: the game log
         self.autoplay_moves = 0
+        # (holder, round the hold began) for each continent, for the page.
+        self._holds = [(owner, 1 if owner is not None else None) for owner in continent_holders(self.state)]
 
     # -- What the page calls --
 
@@ -370,13 +380,18 @@ class HumanGame:
             for p in range(state.num_players)
         ]
         continents = []
-        for c in range(NUM_CONTINENTS):
-            holders = set(state.owners[CONTINENT_MASK[c]].tolist())
+        for c, owner in enumerate(continent_holders(state)):
+            held, since = self._holds[c]
             continents.append(
                 {
+                    "id": CONTINENT_IDS[c],
                     "name": CONTINENT_NAMES[c],
                     "bonus": int(CONTINENT_BONUS[c]),
-                    "owner": holders.pop() if len(holders) == 1 else None,
+                    "owner": owner,
+                    # The round the holder completed it (1 for a continent
+                    # dealt whole), or None if not held or not known.
+                    "since": since if owner is not None and held == owner else None,
+                    "territories": list(CONTINENT_TERRITORIES[c]),
                 }
             )
         return {
@@ -506,6 +521,9 @@ class HumanGame:
         self.actions.append({"seat": before.current_player, "action": action_to_dict(action)})
         for observe in self._observers:
             observe(before, action, after)
+        for c, owner in enumerate(continent_holders(after)):
+            if owner != self._holds[c][0]:
+                self._holds[c] = (owner, after.round if owner is not None else None)
         return self._describe(before, action, after, fight)
 
     def _describe(self, before: GameState, action, after: GameState, fight) -> list[dict]:
@@ -620,6 +638,15 @@ class HumanGame:
             "result": game_result(self.seed, state, len(self.actions)) if over else None,
             "final_state": json.loads(state.to_json()),
         }
+
+
+def continent_holders(state: GameState) -> list:
+    """Who holds each whole continent, in continent order, or None."""
+    found = []
+    for c in range(NUM_CONTINENTS):
+        holders = set(state.owners[CONTINENT_MASK[c]].tolist())
+        found.append(int(holders.pop()) if len(holders) == 1 else None)
+    return found
 
 
 def _refuse(reason: str) -> str:

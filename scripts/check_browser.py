@@ -23,7 +23,11 @@
    error, against the right bots, with the same moves (and the same game
    log so far) as HumanGame in Python. Check mode passes the bot for your
    seat in a way normal play doesn't, so this catches what it can't.
-5. Prints moves per second in the browser and on this machine, and saves
+5. Checks the continent outlines: which continents get an outline and
+   which get rings instead (where an outline would cover another
+   continent's marker), worked out here from web/map.json with app.js's
+   sizes, must be what the page worked out (``expected_outlines``).
+6. Prints moves per second in the browser and on this machine, and saves
    everything to runs/browser_check.json (runs/browser_check-greedy.json
    and runs/browser_check-heuristic.json for the other bots).
 
@@ -39,7 +43,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import queue
+import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,6 +67,61 @@ from seed_result import SPEED_FIRST_SEED, SPEED_GAMES, seed_result  # noqa: E402
 from serve_local import make_server  # noqa: E402
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+PRIVATE_MAP = ROOT / "assets" / "private" / "map.png"
+
+
+def _app_constant(name: str) -> float:
+    """A number from web/app.js, e.g. ``const OUTLINE_RADIUS = 2.0;``."""
+    found = re.search(rf"^const {name} = ([0-9.]+);", (WEB / "app.js").read_text(), re.M)
+    if found is None:
+        raise RuntimeError(f"web/app.js has no 'const {name} = <number>;'")
+    return float(found.group(1))
+
+
+def _map_size() -> tuple[int, int]:
+    """The map image's size in pixels, as the page sees it: the private
+    screenshot's (from its PNG header), or the plain board's."""
+    if PRIVATE_MAP.exists():
+        head = PRIVATE_MAP.read_bytes()[:24]
+        return struct.unpack(">II", head[16:24])
+    found = re.search(r"^const PLAIN_MAP_SIZE = \[(\d+), (\d+)\];", (WEB / "app.js").read_text(), re.M)
+    return int(found.group(1)), int(found.group(2))
+
+
+def expected_outlines() -> dict:
+    """Which continents the page should outline ("outline") and which get
+    rings instead ("rings"), worked out from web/map.json the way app.js
+    does: an outline reaches (OUTLINE_RADIUS + OUTLINE_WIDTH) marker radii
+    from the continent's markers and the lines joining its neighbouring
+    territories, and must keep clear of every other marker at its biggest
+    (BIGGEST_MARKER). Empty if map.json isn't complete."""
+    from engine.map_classic import CONTINENT_IDS, CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_IDS
+
+    positions = json.loads((WEB / "map.json").read_text())
+    if any(t not in positions for t in TERRITORY_IDS):
+        return {}
+    width, height = _map_size()
+    points = [(positions[t]["x"] * width, positions[t]["y"] * height) for t in TERRITORY_IDS]
+    radius = _app_constant("MARKER_RADIUS") * width
+    reach = (_app_constant("OUTLINE_RADIUS") + _app_constant("OUTLINE_WIDTH") + _app_constant("BIGGEST_MARKER")) * radius
+
+    def segment_distance(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length2 = dx * dx + dy * dy
+        k = 0 if length2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2))
+        return math.hypot(p[0] - a[0] - k * dx, p[1] - a[1] - k * dy)
+
+    modes = {}
+    for c, members in enumerate(CONTINENT_TERRITORIES):
+        inside = set(members)
+        lines = [(points[t], points[n]) for t in members for n in NEIGHBOURS[t] if n in inside and n > t]
+        clear = all(
+            min([math.dist(points[t], points[m]) for m in members] + [segment_distance(points[t], a, b) for a, b in lines]) >= reach
+            for t in range(len(points))
+            if t not in inside
+        )
+        modes[CONTINENT_IDS[c]] = "outline" if clear else "rings"
+    return modes
 RESULT_TAG = "RESULT_JSON "
 READY_TAG = "PAGE_READY "
 ERROR_TAG = "PAGE_ERROR "
@@ -145,6 +207,7 @@ def python_opening(seed: int, bots: str) -> dict:
         "your_turn": v["your_turn"],
         "over": v["over"],
         "moves": v["moves"],
+        "outlines": expected_outlines(),
         "log": json.loads(game.log_summary()),
     }
 
@@ -218,6 +281,8 @@ def main() -> None:
     different = [b["seed"] for b, p in zip(batch_b, batch_p) if b != p]
     same_batch = len(batch_b) == len(batch_p) and not different
     animations_off = browser.get("animations") is False
+    outlines = expected_outlines()
+    same_outlines = browser.get("outlines") == outlines
 
     def show(label, b, p):
         print(f"  {label:<21}{b:<38}{p}")
@@ -253,6 +318,9 @@ def main() -> None:
           f"{'yes' if same_batch else 'NO, different seeds: ' + ', '.join(map(str, different))}")
     print(f"The browser runs at {s_b['moves_per_second'] / s_p['moves_per_second']:.0%} of this machine's speed.")
     print(f"Played with the page's animations off: {'yes' if animations_off else 'NO'}")
+    drawn = ", ".join(f"{c} {m}" for c, m in outlines.items()) or "none (map.json isn't complete)"
+    print(f"Continent outlines as worked out from map.json ({drawn}): "
+          f"{'yes' if same_outlines else 'NO: the page has ' + json.dumps(browser.get('outlines'))}")
     for kind, n in normal.items():
         b = n["browser"]
         if "error" in b:
@@ -277,6 +345,8 @@ def main() -> None:
                 "log_replays": replays,
                 "same_batch": same_batch,
                 "animations_off": animations_off,
+                "outlines": outlines,
+                "same_outlines": same_outlines,
                 "normal_play": normal,
                 "browser": browser,
                 "python": python,
@@ -287,7 +357,7 @@ def main() -> None:
     )
     out = args.out.resolve()
     print(f"Saved to {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")
-    if not (same_bots and same_game and same_log and replays and same_batch and animations_off and normal_ok):
+    if not (same_bots and same_game and same_log and replays and same_batch and animations_off and same_outlines and normal_ok):
         raise SystemExit(1)
 
 
