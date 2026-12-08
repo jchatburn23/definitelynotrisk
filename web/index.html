@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <!--
   The game page (milestone M3): you against five AI bots (RandomBots, or
-  GreedyBots with ?bots=greedy or the Bots menu), on the
+  GreedyBots or HeuristicBots with ?bots=greedy, ?bots=heuristic or the
+  Bots menu), on the
   map. It loads Pyodide from a CDN and the engine and bots from web/py/ (made
   by scripts/build_web.py). web/bridge.py's HumanGame holds the game: this
   page shows its views and sends your moves as JSON. It never implements a
@@ -209,6 +210,7 @@
       <select id="bots">
         <option value="random">RandomBot</option>
         <option value="greedy">GreedyBot</option>
+        <option value="heuristic">HeuristicBot</option>
       </select>
       <button id="new-game" disabled>New game</button>
     </div>

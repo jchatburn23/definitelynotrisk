@@ -1,0 +1,186 @@
+"""Memory: what every player has done to every other, from public information.
+
+HeuristicBot (CLAUDE.md section 6, stage 1) keeps one ``Memory``. Whoever runs
+the game calls the bot's ``observe(before, action, after)`` after every move,
+whoever made it (``engine.game.observers``), and the bot passes it on to
+``Memory.observe``. The memory reads only what everyone at the table can see:
+the board, whose turn it is, the moves, and how many cards each player holds.
+It never reads which cards anyone holds or the draw pile (the tests check
+this by shuffling the hidden cards).
+
+It keeps tables for every pair of players, ``table[a][b]`` being what
+player ``a`` did to player ``b``, so it works the same whatever seat the bot
+sits in:
+
+- ``attacks[a][b]``: attacks by ``a`` on ``b``. Each territory attacked in a
+  turn counts once, however many single rolls it took. Fades by ``DECAY``
+  each round.
+- ``taken[a][b]``: territories ``a`` took from ``b``. Fades by
+  ``GRUDGE_DECAY`` each round, more slowly.
+- ``quiet[a][b]`` (the same both ways): turns, of either player, that ended
+  with the two sharing a border and neither having attacked the other that
+  turn. Any attack between them sets it back to 0. ``TRUCE_TURNS`` quiet
+  turns make a truce.
+- ``truces_broken[a][b]``: times ``a`` attacked ``b`` during a truce. Fades
+  by ``GRUDGE_DECAY``.
+- ``bonuses_broken[a][b]``: times ``a`` took a territory from a continent
+  ``b`` owned whole, breaking its bonus. Fades by ``GRUDGE_DECAY``.
+- ``broken_this_turn``: players whose continent bonus the player whose turn
+  it is has broken so far this turn.
+- ``income[p]``: armies player ``p`` received in their last turn:
+  reinforcements plus every card trade, the +2 territory bonus included.
+  None before their first turn ends.
+- ``leader`` and ``leader_since``: the strongest player (bots/features.py,
+  ``board_stats``) when the last turn ended, and the round they took the lead.
+
+Python only, so it can run in the browser.
+"""
+
+from __future__ import annotations
+
+from engine.actions import Attack, TradeCards
+from engine.map_classic import BORDERS, CONTINENT_TERRITORIES, TERRITORY_CONTINENT
+
+from bots.features import board_stats
+
+#: Attacks fade by this much each round (a half-life of about 2 rounds).
+DECAY = 0.7
+#: Territories taken, truces broken and bonuses broken fade by this much each
+#: round (a half-life of about 6.6 rounds).
+GRUDGE_DECAY = 0.9
+#: A shared border quiet for this many turns (of either player) is a truce.
+TRUCE_TURNS = 4
+
+_CONTINENT_OF = TERRITORY_CONTINENT.tolist()
+
+
+# Every bot's memory sees the same move, so the leader after it is worked out
+# once and shared. The state is kept (not its id) so it can't be confused
+# with a later one.
+_last_leader: list = [None, None]
+
+
+def _leader(state, owners: list) -> int:
+    if _last_leader[0] is not state:
+        _last_leader[:] = [state, board_stats(owners, state.armies.tolist(), state.num_players).leader]
+    return _last_leader[1]
+
+
+def _table(n: int) -> list[list[float]]:
+    return [[0.0] * n for _ in range(n)]
+
+
+class Memory:
+    """What every player has done to every other (see the module docstring).
+
+    Make one per bot per game, and call ``observe`` after every move from the
+    first. A memory that has seen nothing is all zeros, which is also fine.
+    """
+
+    def __init__(self, num_players: int) -> None:
+        n = num_players
+        self.num_players = n
+        self.attacks = _table(n)
+        self.taken = _table(n)
+        self.quiet = [[0] * n for _ in range(n)]
+        self.truces_broken = _table(n)
+        self.bonuses_broken = _table(n)
+        self.broken_this_turn: set[int] = set()
+        self.income: list[int | None] = [None] * n
+        self.leader: int | None = None
+        self.leader_since: int | None = None
+        self.moves_seen = 0
+        # This turn so far.
+        self._started = False
+        self._turn_income = 0
+        self._targets: set[int] = set()  # territories attacked
+        self._attacked: set[int] = set()  # players attacked
+
+    def observe(self, before, action, after) -> None:
+        """Record one move: ``before`` is the state it was made in, ``after``
+        the state it led to."""
+        if not self._started:
+            self._started = True
+            self._turn_income = before.armies_to_place
+        self.moves_seen += 1
+        kind = type(action)
+        if kind is Attack:
+            self._attack(before, action, after)
+        elif kind is TradeCards:
+            # The armies to place, plus the +2 bonus placed straight away.
+            self._turn_income += after.armies_to_place - before.armies_to_place
+            self._turn_income += int(after.armies.sum() - before.armies.sum())
+        if after.turn != before.turn or (after.phase == "game_over" and before.phase != "game_over"):
+            self._end_turn(before, after)
+
+    def _attack(self, before, action, after) -> None:
+        a = before.current_player
+        target = int(action.target)
+        b = int(before.owners[target])
+        if target not in self._targets:
+            self._targets.add(target)
+            self.attacks[a][b] += 1.0
+            if self.quiet[a][b] >= TRUCE_TURNS:
+                self.truces_broken[a][b] += 1.0
+            self.quiet[a][b] = self.quiet[b][a] = 0
+        self._attacked.add(b)
+        if after.owners[target] == a:  # captured
+            self.taken[a][b] += 1.0
+            owners = before.owners
+            if all(owners[t] == b for t in CONTINENT_TERRITORIES[_CONTINENT_OF[target]]):
+                self.bonuses_broken[a][b] += 1.0
+                self.broken_this_turn.add(b)
+
+    def _end_turn(self, before, after) -> None:
+        p = before.current_player
+        self.income[p] = self._turn_income
+
+        # Every player sharing a border with p whom p didn't attack this turn
+        # has had one more quiet turn with p.
+        owners = after.owners.tolist()
+        neighbours = set()
+        for x, y in BORDERS:
+            ox, oy = owners[x], owners[y]
+            if ox != oy:
+                if ox == p:
+                    neighbours.add(oy)
+                elif oy == p:
+                    neighbours.add(ox)
+        for q in neighbours - self._attacked:
+            self.quiet[p][q] += 1
+            self.quiet[q][p] += 1
+
+        leader = _leader(after, owners)
+        if leader != self.leader:
+            self.leader, self.leader_since = leader, after.round
+
+        if after.round > before.round:
+            self._fade(after.round - before.round)
+
+        self._targets = set()
+        self._attacked = set()
+        self.broken_this_turn = set()
+        self._turn_income = after.armies_to_place  # the next player's reinforcements
+
+    def _fade(self, rounds: int) -> None:
+        fast, slow = DECAY**rounds, GRUDGE_DECAY**rounds
+        for row in self.attacks:
+            row[:] = [x * fast for x in row]
+        for table in (self.taken, self.truces_broken, self.bonuses_broken):
+            for row in table:
+                row[:] = [x * slow for x in row]
+
+    def snapshot(self) -> dict:
+        """Everything remembered, as plain data (for tests and debugging)."""
+        return {
+            "attacks": [list(r) for r in self.attacks],
+            "taken": [list(r) for r in self.taken],
+            "quiet": [list(r) for r in self.quiet],
+            "truces_broken": [list(r) for r in self.truces_broken],
+            "bonuses_broken": [list(r) for r in self.bonuses_broken],
+            "broken_this_turn": sorted(self.broken_this_turn),
+            "income": list(self.income),
+            "leader": self.leader,
+            "leader_since": self.leader_since,
+            "moves_seen": self.moves_seen,
+        }

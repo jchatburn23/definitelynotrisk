@@ -8,8 +8,9 @@ It never decides a rule: every move goes through ``engine.game.step``
 ``legal_actions`` and the other engine functions.
 
 - ``HumanGame(seed, human_seat=0, bots="random")``: you against five
-  bots, RandomBots or GreedyBots (``BOT_KINDS``). Every method returns a
-  JSON string.
+  bots, RandomBots, GreedyBots or HeuristicBots (``BOT_KINDS``). Every
+  method returns a JSON string. Every bot sees every move (``observe``),
+  so HeuristicBots remember how each player has treated them.
 - ``replay_log(log)`` and ``check_log(log)``: replay a downloaded game log
   (scripts/replay_log.py uses them).
 - ``autoplay_game(seed)``: a whole HumanGame played through its JSON
@@ -35,6 +36,7 @@ import time
 import numpy as np
 
 from bots.greedy_bot import GreedyBot
+from bots.heuristic_bot import default_bot
 from bots.random_bot import RandomBot, random_bots
 from engine import battle
 from engine.actions import (
@@ -68,6 +70,7 @@ from engine.game import (
     is_knockout_trade,
     is_terminal,
     new_game,
+    observers,
     play_game,
     reinforcements,
     step,
@@ -88,10 +91,15 @@ from engine.map_classic import (
 from engine.rules import RuleSet
 from engine.state import GameState
 
-#: The bots the page can play against: name -> (class, what the page says about it).
+#: The bots the page can play against: name -> (makes one from an rng, what
+#: the page says about them).
 BOT_KINDS = {
     "random": (RandomBot, "RandomBots, which pick random legal moves"),
     "greedy": (GreedyBot, "GreedyBots, which follow a few simple greedy rules"),
+    "heuristic": (
+        default_bot,
+        "HeuristicBots, which weigh up each move and remember how every player has treated them",
+    ),
 }
 
 
@@ -100,8 +108,8 @@ def make_bots(seed: int, n: int, kind: str = "random") -> list:
     seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(n)``."""
     if kind not in BOT_KINDS:
         raise ValueError(f"unknown bots {kind!r} (known: {', '.join(BOT_KINDS)})")
-    cls = BOT_KINDS[kind][0]
-    return [cls(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(n)]
+    make = BOT_KINDS[kind][0]
+    return [make(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(n)]
 
 
 #: Identifies a game log file. Bump LOG_VERSION when its layout changes, or
@@ -191,6 +199,7 @@ class HumanGame:
         self.bot_kind = bots
         self.bots = make_bots(seed, n, bots)  # bots[human_seat] only plays when autoplay asks it to
         self.bot_name = type(self.bots[0]).__name__
+        self._observers = observers(self.bots)  # every bot, the human seat's included, sees every move
         self.rng = np.random.default_rng(seed)
         self.state = new_game(self.rules, self.rng)
         self.actions: list[dict] = []  # {"seat", "action"} for every move, in order: the game log
@@ -469,6 +478,8 @@ class HumanGame:
         after, fight = step_with_battle(before, action, self.rng)  # raises IllegalActionError, changing nothing
         self.state = after
         self.actions.append({"seat": before.current_player, "action": action_to_dict(action)})
+        for observe in self._observers:
+            observe(before, action, after)
         return self._describe(before, action, after, fight)
 
     def _describe(self, before: GameState, action, after: GameState, fight) -> list[dict]:

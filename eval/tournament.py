@@ -30,7 +30,9 @@ Run it from the project folder:
     python eval/tournament.py --candidate greedy --field random --seeds 500
     python eval/tournament.py --candidate random --field greedy --seeds 100 --workers 1
 
-Bots: ``random`` (RandomBot) and ``greedy`` (GreedyBot).
+Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot) and ``heuristic``
+(HeuristicBot with its hand-set ``DEFAULT`` weights). Games are played with
+``engine.game.play_game``, so bots that remember (``observe``) see every move.
 """
 
 from __future__ import annotations
@@ -54,12 +56,17 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
+from bots.heuristic_bot import default_bot  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
-from engine.game import finishing_order, new_game, step, winner  # noqa: E402
+from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
 
-#: Bots by name: each is made with ``Bot(rng)``.
-BOTS = {"random": RandomBot, "greedy": GreedyBot}
+#: Bots by name: (makes one from an rng, its name in reports).
+BOTS = {
+    "random": (RandomBot, "RandomBot"),
+    "greedy": (GreedyBot, "GreedyBot"),
+    "heuristic": (default_bot, "HeuristicBot"),
+}
 
 #: z for a two-sided 95% confidence interval.
 Z95 = 1.959963984540054
@@ -106,7 +113,7 @@ def make_players(candidate: str, field: str, seed: int, seat: int, num_players: 
     everywhere else, each with its rng from the module docstring's scheme."""
     children = np.random.SeedSequence(seed).spawn(num_players * num_players)
     return [
-        BOTS[candidate if p == seat else field](np.random.default_rng(children[num_players * seat + p]))
+        BOTS[candidate if p == seat else field][0](np.random.default_rng(children[num_players * seat + p]))
         for p in range(num_players)
     ]
 
@@ -116,12 +123,7 @@ def play_one(job: tuple) -> dict:
     candidate, field, seed, seat, rules = job
     start = time.perf_counter()
     players = make_players(candidate, field, seed, seat, rules.num_players)
-    rng = np.random.default_rng(seed)
-    state = new_game(rules, rng)
-    moves = 0
-    while state.phase != "game_over":
-        state = step(state, players[state.current_player].choose_action(state), rng)
-        moves += 1
+    state, moves = play_game(rules, players, np.random.default_rng(seed))
     champion = winner(state)
     return {
         "seed": seed,
@@ -181,7 +183,7 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
     return {
         "candidate": candidate,
         "field": field,
-        "matchup": f"{BOTS[candidate].__name__} v {num_players - 1} {BOTS[field].__name__}s",
+        "matchup": f"{BOTS[candidate][1]} v {num_players - 1} {BOTS[field][1]}s",
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rules": dataclasses.asdict(rules),
         "seeds": {"first": min(seeds), "last": max(seeds), "count": len(seeds)} if seeds else None,

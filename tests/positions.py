@@ -1,0 +1,73 @@
+"""Hand-made positions and helpers shared by the HeuristicBot tests
+(test_memory.py, test_features.py, test_heuristic_bot.py)."""
+
+import numpy as np
+
+from engine.game import new_game, step
+from engine.map_classic import TERRITORY_INDEX as T
+from engine.rules import RuleSet
+
+
+def board(mine, others=None, phase="attack", rules=None, rest=1, **fields):
+    """Player 0's turn in ``phase``. ``mine`` is {territory id: armies} for
+    player 0, ``others`` is {territory id: (player, armies)}, and every other
+    territory belongs to player ``rest`` with 1 army. Turn order 0, 1, 2, ...;
+    nobody holds cards and no armies are left to place. Any other GameState
+    field can be set by keyword."""
+    rules = RuleSet() if rules is None else rules
+    state = new_game(rules, np.random.default_rng(0)).copy()
+    state.owners[:] = rest
+    state.armies[:] = 1
+    for tid, armies in mine.items():
+        state.owners[T[tid]], state.armies[T[tid]] = 0, armies
+    for tid, (player, armies) in (others or {}).items():
+        state.owners[T[tid]], state.armies[T[tid]] = player, armies
+    state.turn_order = tuple(range(rules.num_players))
+    state.current_player = 0
+    state.phase = phase
+    state.armies_to_place = 0
+    state.hands = ((),) * rules.num_players
+    for field, value in fields.items():
+        setattr(state, field, value)
+    return state
+
+
+def share_out(ids_by_player: dict, armies: int = 3, rules=None):
+    """A whole board: ``ids_by_player`` is {player: [territory ids]}, every
+    territory in exactly one list, each with ``armies``. Player 0's attack."""
+    rules = RuleSet() if rules is None else rules
+    state = board({}, rules=rules)
+    placed = []
+    for player, ids in ids_by_player.items():
+        for tid in ids:
+            state.owners[T[tid]], state.armies[T[tid]] = player, armies
+            placed.append(tid)
+    assert sorted(placed) == sorted(T), "every territory exactly once"
+    return state
+
+
+def scramble(state, keep: int, rng):
+    """A copy of ``state`` with every card that isn't in player ``keep``'s
+    hand shuffled between the other hands and the draw pile. Each hand keeps
+    its size, so only hidden information changes."""
+    hidden = [c for p, hand in enumerate(state.hands) if p != keep for c in hand] + list(state.draw_pile)
+    hidden = [int(c) for c in rng.permutation(np.array(hidden, dtype=np.int64))] if hidden else []
+    hands = []
+    for p, hand in enumerate(state.hands):
+        if p == keep:
+            hands.append(hand)
+        else:
+            hands.append(tuple(hidden[: len(hand)]))
+            hidden = hidden[len(hand) :]
+    new = state.copy()
+    new.hands = tuple(hands)
+    new.draw_pile = tuple(hidden)
+    return new
+
+
+def watched_step(state, action, rng, *watchers):
+    """``step``, then show the move to each watcher (a Memory or a bot)."""
+    after = step(state, action, rng)
+    for watcher in watchers:
+        watcher.observe(state, action, after)
+    return after

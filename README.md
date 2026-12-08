@@ -15,17 +15,18 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`, with 781 tests.
+players (6-player free-for-all by default) in `engine/`. There are 838 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
 [Pyodide](https://pyodide.org) and plays exactly the same games there as in
 Python (below), and you can play a whole game on the map against five AI bots
-(random bots for now). See [`CLAUDE.md` section 8](CLAUDE.md#8-milestones)
-for all the milestones.
+(random bots, GreedyBots or HeuristicBots). See
+[`CLAUDE.md` section 8](CLAUDE.md#8-milestones) for all the milestones.
 
-M4, baselines and evaluation, is under way: `GreedyBot` and a tournament
-script are done (results below).
+M4, baselines and evaluation, is under way. `GreedyBot`, a tournament script
+and `HeuristicBot` are done (results below): HeuristicBot is the bot that
+evolution will tune in M5, with hand-set weights for now.
 
 ## Running it
 
@@ -37,6 +38,7 @@ conda activate risk
 python -m pytest                      # runs all the tests
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
 python eval/tournament.py --candidate greedy --field random --seeds 1000   # one bot v five, 6,000 games
+python eval/tournament.py --candidate heuristic --field greedy --seeds 1000
 ```
 
 To play in your browser, start the local server:
@@ -48,8 +50,8 @@ python scripts/serve_local.py         # rebuilds web/py/, then serves web/; stop
 Then open:
 
 - http://127.0.0.1:8000 to play: you are red, against five AI bots (add
-  `?seed=7` for deal 7). The **Bots** menu, or `?bots=greedy`, swaps the
-  random bots for GreedyBots;
+  `?seed=7` for deal 7). The **Bots** menu, or `?bots=greedy` or
+  `?bots=heuristic`, swaps the random bots for GreedyBots or HeuristicBots;
 - http://127.0.0.1:8000/calibrate.html to place the markers: click each
   territory in turn, then save `web/map.json`.
 
@@ -79,8 +81,9 @@ captured territory flashes in its new owner's colour, and a knockout gets a
 banner. Untick it, or add `?animations=0`, to turn them off.
 
 The bots move one move at a time; **Bot speed** sets the delay. **Let a bot
-play my seat** hands your seat to a random bot. At the end the page shows
-the finishing order and a **Download game log (JSON)** button. The log holds
+play my seat** hands your seat to a bot of the kind you're playing against.
+At the end the page shows the finishing order and a **Download game log
+(JSON)** button. The log holds
 the deal, the rules and every move, and replays exactly:
 
 ```bash
@@ -136,7 +139,7 @@ speed test below.
 
 ## Bots and results
 
-Two baseline bots so far, both in `bots/`:
+Three bots so far, all in `bots/`:
 
 - **`RandomBot`** picks a random legal move.
 - **`GreedyBot`** follows a few fixed rules. It trades whenever it can,
@@ -147,6 +150,27 @@ Two baseline bots so far, both in `bots/`:
   (60%) to earn a card. It prefers knocking players out, its target
   continent and weakly held territories. Finally it fortifies its biggest
   interior stack to its most threatened border.
+- **`HeuristicBot`** weighs up each move. At every decision it lists a few
+  candidates (each set to trade; all its armies on one front-line territory,
+  or split between the best two; a blitz for each attack it could make; and
+  so on), scores each as a weighted sum of 35 named features, and plays the
+  best. The features, in `bots/features.py`, cover the board (continent
+  progress, the exact Balanced Blitz win chance and expected losses, how
+  exposed its borders are, what a trade pays), threats and the leader (how
+  strong each opponent is, how close anyone is to winning), knockout chains
+  (weak players holding many cards), greed limits (thin borders after an
+  attack, becoming the obvious leader too early) and relationships. For the
+  relationships it keeps a memory (`bots/memory.py`) of what every player has
+  done to every other: attacks (fading each round), territories taken,
+  quiet borders that count as truces, broken truces and broken continent
+  bonuses. The memory uses only what anyone at the table can see, so never
+  another player's cards. `explain()` says which features decided its last
+  big move. Its weights are a JSON file of named numbers. `DEFAULT`, the
+  hand-set weights, stacks its armies, attacks with good odds for a reason
+  (a card, a continent, a knockout that pays in cards), leaves quiet
+  neighbours alone, hits back mildly and clearly prefers attacking a runaway
+  leader. They were chosen on other seeds (10000 and up) than the ones
+  reported below.
 
 `eval/tournament.py` plays **one bot against five copies of another**. For
 every seed the bot plays six games, one from each seat, all from the same
@@ -162,6 +186,9 @@ knockout:
 | GreedyBot v 5 RandomBots | 5,558 | **92.6%** (91.9% to 93.3%) | 3 (0.1%) | **1.22** (1.20 to 1.24) | 19.6 |
 | GreedyBot v 5 GreedyBots | 937 | 15.6% (14.7% to 16.6%) | 0 | 3.50 (3.45 to 3.54) | 17.9 |
 | RandomBot v 5 GreedyBots | 2 | **0.03%** (0.01% to 0.12%) | 0 | **5.30** (5.27 to 5.33) | 16.6 |
+| HeuristicBot v 5 RandomBots | 5,992 | **99.9%** (99.7% to 99.9%) | 0 | **1.00** (1.00 to 1.01) | 10.9 |
+| HeuristicBot v 5 GreedyBots | 3,496 | **58.3%** (57.0% to 59.5%) | 0 | **2.20** (2.16 to 2.24) | 19.7 |
+| HeuristicBot v 5 HeuristicBots | 965 | 16.1% (15.2% to 17.0%) | 0 | 3.51 (3.47 to 3.55) | 44.1 |
 
 The RandomBot mirror lands on chance. The GreedyBot mirror lands just under
 it, which should be luck, since all six bots are the same: on 2,000 other
@@ -171,8 +198,17 @@ GreedyBots. Among GreedyBots, playing first helps a little: the bot that moved
 first won 18.7% of its games (95% CI 16.4% to 21.2%). Win rates use the Wilson
 score interval; finishing positions use the mean ± 1.96 standard errors.
 
-Before the fix (2026-12-07) the four rows were 16.2%, 92.2%, 16.1% and 0%, so
-the fix moved them only a little.
+Before the fix (2026-12-07) the first four rows were 16.2%, 92.2%, 16.1% and
+0%, so the fix moved them only a little.
+
+HeuristicBot, with its hand-set `DEFAULT` weights, wins 58% of its games
+against five GreedyBots, three and a half times chance, and its average
+finishing position is 2.2. It wins from every place in the turn order, from 61% when it
+moves first to 53% when it moves last. Against random play it lost 8 games
+in 6,000. Among six HeuristicBots the win rate is chance again, as it should
+be, and no game was drawn, but their games last more than twice as long as
+GreedyBots' (44 rounds), because they don't attack without a reason and
+leave quiet neighbours alone.
 
 ## How it's organised
 
@@ -215,7 +251,25 @@ GreedyBot games are much shorter, 18 rounds and about 840 moves, because the
 bots attack. So GreedyBot plays about 68,000 moves a second on one core, about
 the same as random bots.
 
-In the browser, the same Python runs at about half that speed. Both sides
+Six `HeuristicBot`s, measured the same way (600 games on one core, 6,000 on
+all cores, 2026-12-08):
+
+| | Games per second |
+|---|---|
+| One core | 6.7 |
+| All 10 cores | 46.5 |
+
+That's below the target of 10 games a second on one core, for two reasons.
+Their games are long, 45 rounds and about 1,950 moves, because they don't
+attack without a reason. And each move costs about 75 microseconds, five
+times a random bot's: at every decision the bot works out every candidate's
+features in plain Python, including the best attack it could make after
+each placement or fortify. The engine's own work is under a tenth of that.
+With one HeuristicBot at a table of GreedyBots, one core plays 33.5 games a
+second (600 games); against five RandomBots, 57.
+
+In the browser, the same Python runs at about half the speed it does on the
+Mac. Both sides
 played the same 20 games (seeds 0 to 19, 58,356 moves), timed with
 `scripts/check_browser.py` in three runs:
 

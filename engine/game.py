@@ -14,7 +14,8 @@ Written so far:
   did (losses, and the dice of a single roll), for the web page to show.
 - ``is_terminal(state)``, ``winner(state)`` and ``finishing_order(state)``.
 - ``play_game(rules, players, rng)``: plays a whole game with one player
-  object per seat.
+  object per seat, showing every move to the bots that ``observe``
+  (``observers``).
 - ``legal_actions(state)`` is in actions.py.
 
 Still to come:
@@ -570,20 +571,45 @@ def finishing_order(state: GameState) -> list[int]:
     return still_in + list(reversed(state.eliminated))
 
 
+def observers(players) -> list:
+    """The ``observe`` methods of the players that have one, each player once.
+
+    A bot may have an ``observe(before, action, after)`` method. Whoever runs
+    a game (``play_game``, eval/tournament.py, web/bridge.py) calls it for
+    every such bot after every move, whoever made it, so bots can remember
+    what each player has done (bots/memory.py). ``before`` and ``after`` are
+    whole states, hidden cards included: a bot must only use what a player at
+    the table could see.
+    """
+    found = {}
+    for player in players:
+        observe = getattr(player, "observe", None)
+        if observe is not None:
+            found.setdefault(id(player), observe)
+    return list(found.values())
+
+
 def play_game(rules: RuleSet, players, rng: np.random.Generator, max_moves: int = 1_000_000) -> tuple[GameState, int]:
     """Play a whole game and return ``(final state, number of moves)``.
 
     ``players[p]`` makes the decisions for seat ``p``: any object with a
-    ``choose_action(state)`` method, such as ``RandomBot``. All the game's own
-    randomness (setup and dice) comes from ``rng``; bots use their own.
-    ``max_moves`` is only a safety net against a bug that never ends a game.
+    ``choose_action(state)`` method, such as ``RandomBot``. After every move,
+    each player with an ``observe(before, action, after)`` method sees it
+    (``observers``). All the game's own randomness (setup and dice) comes
+    from ``rng``; bots use their own. ``max_moves`` is only a safety net
+    against a bug that never ends a game.
     """
     if len(players) != rules.num_players:
         raise ValueError(f"need {rules.num_players} players, got {len(players)}")
+    watching = observers(players)
     state = new_game(rules, rng)
     moves = 0
     while state.phase != "game_over":
-        state = step(state, players[state.current_player].choose_action(state), rng)
+        action = players[state.current_player].choose_action(state)
+        after = step(state, action, rng)
+        for observe in watching:
+            observe(state, action, after)
+        state = after
         moves += 1
         if moves >= max_moves:
             raise RuntimeError(f"the game didn't end within {max_moves} moves")

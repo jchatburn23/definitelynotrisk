@@ -1,0 +1,550 @@
+"""HeuristicBot: scores a short list of candidate moves with weights · features.
+
+The stage 1 bot (CLAUDE.md section 6). Its weights are a dict of named
+floats, one per feature in bots/features.py (a missing name counts as 0),
+hand-set for now (``DEFAULT``) and tuned by evolution later (M5). At each
+decision it lists a few candidates, scores each one as the sum of weight x
+feature, and plays the best; the rng breaks exact ties only.
+
+Candidates, decision by decision:
+
+- **Trade:** every valid set in its hand, and skipping when that's allowed.
+- **Reinforce:** all its armies on one territory, for every territory that
+  borders an enemy, plus one split: half on the best of those and half on
+  the second best (it remembers to place the other half there next).
+- **Attack:** a blitz with every troop that can go (all but one) for every
+  attack it can make, or ending its attacks.
+- **Move in:** the fewest, about half, or all but one (as ``legal_actions``).
+- **Fortify:** all but one for every pair of territories it can fortify
+  between, or skipping.
+
+Ending attacks and skipping a trade or a fortify score 0 on every feature,
+so a move is made only if it scores above 0 (an exact tie with doing nothing
+is broken by the rng).
+
+**Attacks it could make next.** Placing, moving in and fortifying also count
+how much they improve the best attack the bot could then make, scored with
+the same weights: their features include that attack's features, less those
+of the best attack before. So the bot puts troops where they'll attack what
+it wants to attack. For placing, "the best attack" may come from any of its
+territories, so armies go where they make its best attack better (which
+stacks them); for moving in and fortifying it's the better of the two
+territories the move changes. An attack only counts if it beats ending
+attacks (scores above 0).
+
+Every move it picks is legal: one ``legal_actions`` lists, except that the
+first half of a split places some of the armies, which ``legal_actions``
+leaves out to keep its list short but ``step()`` accepts. It sees only public
+information plus its own hand, and remembers what others have done through
+``observe`` (bots/memory.py). ``explain()`` gives the features behind its
+last big decision. Python and numpy only, so it runs in the browser.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from bots.features import (
+    EXPECTED_KILLS,
+    EXPECTED_LOSSES,
+    FEATURE_GROUPS,
+    FEATURE_NAMES,
+    MY_KNOCKOUT_RISK,
+    NUM_FEATURES,
+    THIN_AFTER,
+    Context,
+    dense,
+)
+from bots.memory import Memory
+from engine.actions import (
+    Attack,
+    EndAttack,
+    Fortify,
+    MoveIn,
+    Place,
+    SkipFortify,
+    SkipTrade,
+    TradeCards,
+    action_to_dict,
+    fortify_moves,
+    move_in_choices,
+)
+from engine.cards import MUST_TRADE_AT, card_name, valid_sets
+from engine.map_classic import NEIGHBOURS, NUM_TERRITORIES, TERRITORY_NAMES
+from engine.state import GameState
+
+#: The hand-set weights (M4), chosen by hand on tuning games (seeds 10000 and
+#: up, never the seeds results are reported on). Sensible play first: attack
+#: only for a reason (a card, a continent, breaking a bonus, a knockout that
+#: pays in cards) and where the territory won't just be taken back, stack
+#: armies on the front line, and guard continents it owns. Then mild
+#: reciprocity (leave quiet neighbours alone, hit back at aggressors) and a
+#: clear preference for attacking a runaway leader.
+DEFAULT: dict[str, float] = {
+    # Decisions
+    "attack": -1.6,
+    "fortify": -0.05,
+    "trade": 0.0,
+    # Board
+    "win_chance": 1.0,
+    "expected_losses": -4.0,
+    "expected_kills": 0.3,
+    "continent_progress": 5.0,
+    "takes_continent": 3.0,
+    "breaks_continent": 1.0,
+    "earns_card": 0.7,
+    "border_exposure": -0.3,
+    "stack": 1.0,
+    "trade_armies": 1.0,
+    "cards_held": -0.1,
+    "spends_wild": -0.05,
+    # Threats and the leader
+    "target_strength": 0.4,
+    "target_income": 0.1,
+    "target_closeness": 0.5,
+    "leader_gap": 1.0,
+    "press_win": 0.8,
+    "removes_threat": 0.6,
+    "defend_continent": 3.0,
+    # Knockout chains
+    "knockout": 0.4,
+    "knockout_cards": 0.8,
+    "prey": 0.4,
+    "my_knockout_risk": -1.0,
+    # Greed limits
+    "thin_after": -1.0,
+    "bonus_breaks": -0.3,
+    "becomes_leader": -0.3,
+    # Relationships
+    "truce_partner": -0.3,
+    "hit_back": 0.25,
+    "grudge": 0.15,
+    "ongoing_war": 0.1,
+    "join_in": 0.3,
+    "kingmaking": -0.5,
+}
+
+#: Scores this close count as a tie, broken by the rng.
+TIE = 1e-9
+
+#: The phases whose choices ``explain()`` keeps. Moving in is a detail of an
+#: attack, so it isn't one.
+BIG_DECISIONS = ("trade", "reinforce", "attack", "fortify")
+
+# ---- Weights ---------------------------------------------------------------------------
+
+WEIGHTS_FORMAT = "definitelynotrisk heuristic weights"
+WEIGHTS_VERSION = 1
+
+
+def check_weights(weights) -> dict[str, float]:
+    """``weights`` as a dict of every feature name to a float, in feature
+    order. A missing name counts as 0; an unknown name, or a value that isn't
+    a finite number, raises ValueError."""
+    if not isinstance(weights, dict):
+        raise ValueError(f"weights must be a dict of feature names to numbers, not {type(weights).__name__}")
+    unknown = sorted(set(weights) - set(FEATURE_NAMES), key=str)
+    if unknown:
+        raise ValueError(f"unknown features {', '.join(map(repr, unknown))} (see bots/features.py)")
+    checked = {}
+    for name in FEATURE_NAMES:
+        value = weights.get(name, 0.0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"the weight for {name!r} must be a finite number, not {value!r}")
+        checked[name] = float(value)
+    return checked
+
+
+def weights_to_json(weights, name: str | None = None) -> str:
+    """Weights as a JSON document, every feature listed in feature order."""
+    data = {"format": WEIGHTS_FORMAT, "version": WEIGHTS_VERSION, "name": name, "weights": check_weights(weights)}
+    return json.dumps(data, indent=1) + "\n"
+
+
+def weights_from_json(text: str) -> dict[str, float]:
+    """The weights in a document from ``weights_to_json``."""
+    data = json.loads(text)
+    if not isinstance(data, dict) or data.get("format") != WEIGHTS_FORMAT:
+        raise ValueError(f"not a weights file (its format should be {WEIGHTS_FORMAT!r})")
+    if data.get("version") != WEIGHTS_VERSION:
+        raise ValueError(f"weights file version {data.get('version')!r}; this code reads version {WEIGHTS_VERSION}")
+    return check_weights(data.get("weights"))
+
+
+def save_weights(weights, path, name: str | None = None) -> None:
+    """Write weights to a JSON file (``weights_to_json``)."""
+    Path(path).write_text(weights_to_json(weights, name))
+
+
+def load_weights(path) -> dict[str, float]:
+    """Read weights from a JSON file written by ``save_weights``."""
+    return weights_from_json(Path(path).read_text())
+
+
+# ---- The bot ----------------------------------------------------------------------------
+
+
+def _dot(w: list, terms) -> float:
+    return sum(w[i] * x for i, x in terms)
+
+
+def _sub(a: list, b: list) -> list:
+    return [x - y for x, y in zip(a, b)]
+
+
+def _add(*vectors) -> list:
+    return [sum(xs) for xs in zip(*vectors)]
+
+
+_ZEROS = [0.0] * NUM_FEATURES
+
+
+def _nothing() -> list:
+    return list(_ZEROS)
+
+
+class _Scorer:
+    """Scores attacks for one decision, fast: an attack's score is
+    ``u + W x v`` from its target's terms (worked out once per target) plus
+    the few terms that depend on the troops. ``attack_terms`` in
+    bots/features.py gives the same features one by one."""
+
+    def __init__(self, w: list, ctx: Context) -> None:
+        self.w = w
+        self.ctx = ctx
+        self._targets: dict[int, tuple[float, float]] = {}
+        self._offence: dict[tuple[int, int], tuple[float, int | None]] = {}
+        self._base: list | None = None
+        self._best_now: float | None = None
+        self.w_losses, self.w_kills = w[EXPECTED_LOSSES], w[EXPECTED_KILLS]
+        self.w_thin, self.w_risk = w[THIN_AFTER], w[MY_KNOCKOUT_RISK]
+
+    def attack(self, target: int, attackers: int) -> float:
+        """The score of a blitz on ``target`` with ``attackers`` troops."""
+        uv = self._targets.get(target)
+        if uv is None:
+            U, V = self.ctx.target_terms(target)
+            uv = self._targets[target] = (_dot(self.w, U), _dot(self.w, V))
+        win, losses, kills, thin, risk = self.ctx.attack_extras(target, attackers)
+        return uv[0] + win * (uv[1] + self.w_thin * thin) + self.w_losses * losses + self.w_kills * kills + self.w_risk * risk
+
+    def offence(self, t: int, armies: int) -> tuple[float, int | None]:
+        """``(score, target)`` of the best attack ``t`` could make holding
+        ``armies``, or ``(0, None)`` if none beats ending attacks."""
+        key = (t, armies)
+        got = self._offence.get(key)
+        if got is None:
+            best, target = 0.0, None
+            if armies >= 2:
+                owners, me = self.ctx.owners, self.ctx.me
+                for n in NEIGHBOURS[t]:
+                    if owners[n] != me:
+                        score = self.attack(n, armies - 1)
+                        if score > best:
+                            best, target = score, n
+            got = self._offence[key] = (best, target)
+        return got
+
+    def offence_vector(self, t: int, armies: int) -> list:
+        """The features of that best attack (all 0 if there's none)."""
+        _, target = self.offence(t, armies)
+        return _nothing() if target is None else dense(self.ctx.attack_terms(target, armies - 1))
+
+    def _ranked(self) -> list[tuple[float, int]]:
+        """``(score, territory)`` of the best attack from each of my
+        territories, for those that have one, best first."""
+        if self._base is None:
+            owners, armies, me = self.ctx.owners, self.ctx.armies, self.ctx.me
+            ranked = []
+            for t in range(NUM_TERRITORIES):
+                if owners[t] == me and armies[t] >= 2:
+                    score = self.offence(t, armies[t])[0]
+                    if score > 0:
+                        ranked.append((score, t))
+            ranked.sort(key=lambda x: (-x[0], x[1]))
+            self._base = ranked
+        return self._base
+
+    def best(self, changes=(), everywhere: bool = True) -> tuple[float, int | None, int]:
+        """``(score, territory, armies)`` of the best attack I could make if
+        each ``(territory, armies)`` in ``changes`` held those armies instead;
+        ``(0, None, 0)`` if none beats ending attacks. With ``everywhere``
+        the attack may come from any of my territories, otherwise only from
+        those in ``changes``."""
+        best = (0.0, None, 0)
+        if everywhere:
+            armies = self.ctx.armies
+            changed = {t for t, _ in changes}
+            for score, t in self._ranked():
+                if t not in changed:
+                    best = (score, t, armies[t])
+                    break
+        for t, after in changes:
+            score = self.offence(t, after)[0]
+            if score > best[0]:
+                best = (score, t, after)
+        return best
+
+    def gain(self, changes, everywhere: bool = True) -> float:
+        """How much ``changes`` raise the score of the best attack I could
+        make: from anywhere, or with ``everywhere=False`` from the changed
+        territories only (their armies now against afterwards)."""
+        if everywhere:
+            if self._best_now is None:
+                self._best_now = self.best()[0]
+            return self.best(changes)[0] - self._best_now
+        armies = self.ctx.armies
+        now = self.best([(t, armies[t]) for t, _ in changes], everywhere=False)[0]
+        return self.best(changes, everywhere=False)[0] - now
+
+    def gain_vector(self, changes, everywhere: bool = True) -> list:
+        """The features behind ``gain``: the new best attack's less the old's."""
+        if everywhere:
+            before = self.best()
+        else:
+            armies = self.ctx.armies
+            before = self.best([(t, armies[t]) for t, _ in changes], everywhere=False)
+        after = self.best(changes, everywhere)
+        vectors = [_nothing() if t is None else self.offence_vector(t, a) for _, t, a in (after, before)]
+        return _sub(*vectors)
+
+
+class HeuristicBot:
+    """Scores candidate moves with ``weights · features`` (see the module
+    docstring). ``weights`` is a dict of feature names to numbers (missing
+    names count as 0); ``rng`` breaks ties. Use one bot per seat per game:
+    it remembers what every player has done (``observe``)."""
+
+    def __init__(self, weights, rng: np.random.Generator) -> None:
+        self.weights = check_weights(weights)
+        self.w = [self.weights[name] for name in FEATURE_NAMES]
+        self.rng = rng
+        self.memory: Memory | None = None
+        self._plan: tuple[int, int] | None = None  # (turn, territory) for the second half of a split
+        self._last = None  # the last big decision, for explain()
+
+    # -- The two hooks a game calls --
+
+    def observe(self, before: GameState, action, after: GameState) -> None:
+        """Remember a move, whoever made it (bots/memory.py)."""
+        if self.memory is None:
+            self.memory = Memory(before.num_players)
+        self.memory.observe(before, action, after)
+
+    def choose_action(self, state: GameState):
+        if self.memory is None:
+            self.memory = Memory(state.num_players)
+        phase = state.phase
+        if phase == "reinforce":
+            planned = self._planned(state)
+            if planned is not None:
+                return planned
+        elif phase == "move_in":
+            choices = move_in_choices(state)
+            if len(choices) == 1:  # nothing to choose
+                return MoveIn(choices[0])
+        return self._pick(state, self.options(state))
+
+    def options(self, state: GameState) -> list:
+        """Every candidate for this decision, scored: ``(score, action,
+        features, plan)``, where ``features()`` builds the candidate's
+        feature vector (``score`` is the weights · that vector) and ``plan``
+        is the territory a split placement puts its other half on, or None."""
+        phase = state.phase
+        ctx = Context(state, state.current_player, self.memory, next_turn=phase == "fortify")
+        scorer = _Scorer(self.w, ctx)
+        if phase == "attack":
+            return self._attacks(ctx, scorer)
+        if phase == "reinforce":
+            return self._placements(state, ctx, scorer)
+        if phase == "move_in":
+            return self._move_ins(state, ctx, scorer)
+        if phase == "fortify":
+            return self._fortifies(state, ctx, scorer)
+        if phase == "trade":
+            return self._trades(state, ctx)
+        raise ValueError(f"no move to make in the {phase!r} phase")
+
+    # -- Choosing --
+
+    def _pick(self, state: GameState, options: list):
+        """The best of ``options``, each ``(score, action, features, plan)``:
+        ``features()`` builds the candidate's feature vector, and ``plan`` is
+        a territory to place the rest on, or None."""
+        top = max(o[0] for o in options)
+        tied = [o for o in options if o[0] >= top - TIE]
+        chosen = tied[0] if len(tied) == 1 else tied[int(self.rng.integers(len(tied)))]
+        score, action, features, plan = chosen
+        if plan is not None:
+            self._plan = (state.turn, plan)
+        if state.phase in BIG_DECISIONS and len(options) > 1:
+            runner_up = max((o[0] for o in options if o is not chosen), default=None)
+            self._last = (state.phase, score, action, features, len(options), runner_up)
+        return action
+
+    def _planned(self, state: GameState):
+        """The second half of a split placement, if one is due."""
+        plan, self._plan = self._plan, None
+        if plan is not None and plan[0] == state.turn and state.owners[plan[1]] == state.current_player:
+            return Place(plan[1], state.armies_to_place)
+        return None
+
+    # -- Each phase's candidates --
+
+    def _trades(self, state: GameState, ctx: Context) -> list:
+        w = self.w
+        options = []
+        for cards in valid_sets(ctx.hand):
+            terms = ctx.trade_terms(cards)
+            options.append((_dot(w, terms), TradeCards(cards), lambda terms=terms: dense(terms), None))
+        if len(ctx.hand) < MUST_TRADE_AT:
+            terms = ctx.skip_trade_terms()
+            options.append((_dot(w, terms), SkipTrade(), lambda terms=terms: dense(terms), None))
+        return options
+
+    def _placements(self, state: GameState, ctx: Context, scorer: _Scorer) -> list:
+        w, owners, armies, me = self.w, ctx.owners, ctx.armies, ctx.me
+        left = state.armies_to_place
+        mine = [t for t in range(NUM_TERRITORIES) if owners[t] == me]
+        front = [t for t in mine if ctx.enemy_adjacent(t)] or mine
+
+        def option(placements, plan=None):
+            terms = ctx.place_terms(placements)
+            changes = [(t, armies[t] + k) for t, k in placements]
+            score = _dot(w, terms) + scorer.gain(changes)
+
+            def features():
+                return _add(dense(terms), scorer.gain_vector(changes))
+
+            return (score, Place(placements[0][0], placements[0][1]), features, plan)
+
+        options = [option(((t, left),)) for t in front]
+        if left >= 2 and len(options) >= 2:
+            first, second = sorted(options, key=lambda o: -o[0])[:2]  # stable: lower territory first on a tie
+            t1, t2 = first[1].territory, second[1].territory
+            options.append(option(((t1, left - left // 2), (t2, left // 2)), plan=t2))
+        return options
+
+    def _attacks(self, ctx: Context, scorer: _Scorer) -> list:
+        owners, armies, me = ctx.owners, ctx.armies, ctx.me
+        options = [(0.0, EndAttack(), _nothing, None)]
+        for s in range(NUM_TERRITORIES):
+            if owners[s] == me and armies[s] >= 2:
+                spare = armies[s] - 1
+                for n in NEIGHBOURS[s]:
+                    if owners[n] != me:
+                        options.append(
+                            (
+                                scorer.attack(n, spare),
+                                Attack(s, n, blitz=True, commit=spare),
+                                lambda n=n, spare=spare: dense(ctx.attack_terms(n, spare)),
+                                None,
+                            )
+                        )
+        return options
+
+    def _move_ins(self, state: GameState, ctx: Context, scorer: _Scorer) -> list:
+        w, armies = self.w, ctx.armies
+        source, target, _ = state.pending_move_in
+        options = []
+        for k in move_in_choices(state):
+            terms = ctx.move_in_terms(source, target, k)
+            changes = [(target, k), (source, armies[source] - k)]
+            options.append(
+                (
+                    _dot(w, terms) + scorer.gain(changes, everywhere=False),
+                    MoveIn(k),
+                    lambda terms=terms, changes=changes: _add(dense(terms), scorer.gain_vector(changes, False)),
+                    None,
+                )
+            )
+        return options
+
+    def _fortifies(self, state: GameState, ctx: Context, scorer: _Scorer) -> list:
+        w, armies = self.w, ctx.armies
+        options = [(0.0, SkipFortify(), _nothing, None)]
+        # A target with no enemy next to it adds nothing (no exposure, threat,
+        # attack or front-line stack), so every such move from one source
+        # scores the same: work it out once per source.
+        inland: dict[int, tuple] = {}
+        for s, t, k in fortify_moves(state):
+            front = ctx.enemy_adjacent(t) > 0
+            scored = None if front else inland.get(s)
+            if scored is None:
+                terms = ctx.fortify_terms(s, t, k)
+                changes = [(t, armies[t] + k), (s, armies[s] - k)]
+                score = _dot(w, terms) + scorer.gain(changes, everywhere=False)
+
+                def features(terms=terms, changes=changes):
+                    return _add(dense(terms), scorer.gain_vector(changes, False))
+
+                scored = (score, features)
+                if not front:
+                    inland[s] = scored
+            options.append((scored[0], Fortify(s, t, k), scored[1], None))
+        return options
+
+    # -- Explaining --
+
+    def explain(self, top: int = 5) -> dict | None:
+        """The features behind the last big decision (a trade, placement,
+        attack or fortify with more than one candidate), or None before its
+        first. Returns ``{"phase", "action", "move", "score", "runner_up",
+        "options", "reasons", "text"}``; ``reasons`` lists up to ``top``
+        features by how much they added to the score, each ``{"feature",
+        "group", "value", "weight", "contribution"}``."""
+        if self._last is None:
+            return None
+        phase, score, action, features, options, runner_up = self._last
+        f = features()
+        rows = sorted(
+            ((self.w[i] * x, i, x) for i, x in enumerate(f) if x and self.w[i]),
+            key=lambda r: (-abs(r[0]), r[1]),
+        )[:top]
+        reasons = [
+            {
+                "feature": FEATURE_NAMES[i],
+                "group": FEATURE_GROUPS[FEATURE_NAMES[i]],
+                "value": x,
+                "weight": self.w[i],
+                "contribution": c,
+            }
+            for c, i, x in rows
+        ]
+        move = describe(action)
+        why = ", ".join(f"{r['feature']} {r['contribution']:+.2f}" for r in reasons) or "no feature was non-zero"
+        return {
+            "phase": phase,
+            "action": action_to_dict(action),
+            "move": move,
+            "score": score,
+            "runner_up": runner_up,
+            "options": options,
+            "reasons": reasons,
+            "text": f"{move} (score {score:+.2f}): {why}",
+        }
+
+
+def describe(action) -> str:
+    """A move in words, e.g. "attack Kamchatka from Alaska"."""
+    name = TERRITORY_NAMES
+    if isinstance(action, Attack):
+        return f"attack {name[action.target]} from {name[action.source]}"
+    if isinstance(action, Place):
+        return f"place {action.armies} on {name[action.territory]}"
+    if isinstance(action, Fortify):
+        return f"fortify {action.armies} from {name[action.source]} to {name[action.target]}"
+    if isinstance(action, MoveIn):
+        return f"move {action.armies} in"
+    if isinstance(action, TradeCards):
+        return "trade " + ", ".join(card_name(c) for c in action.cards)
+    return {EndAttack: "end attacks", SkipFortify: "skip fortifying", SkipTrade: "skip trading"}[type(action)]
+
+
+def default_bot(rng: np.random.Generator) -> HeuristicBot:
+    """A HeuristicBot with the ``DEFAULT`` weights."""
+    return HeuristicBot(DEFAULT, rng)

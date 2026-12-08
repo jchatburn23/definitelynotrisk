@@ -1,5 +1,6 @@
 // Page logic for index.html (milestone M3): you against five AI bots
-// (RandomBots, or GreedyBots from the Bots menu or ?bots=greedy).
+// (RandomBots, or GreedyBots or HeuristicBots from the Bots menu,
+// ?bots=greedy or ?bots=heuristic).
 //
 // For people playing there are also animations (losses floating up, capture
 // flashes, knockout banners; the Animations box turns them off), a player
