@@ -36,7 +36,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from engine.battle import blitz_table
+from engine.battle import DECIMALS, blitz_table
 from engine.cards import MUST_TRADE_AT, is_wild
 from engine.game import trade_value
 from engine.map_classic import (
@@ -156,7 +156,9 @@ def blitz_stats(attackers: int, defenders: int, mode: str) -> tuple[float, float
     """The expected result of a blitz, from the exact table (engine/battle.py).
 
     Returns ``(win chance, expected attacker losses, expected defender
-    losses, expected attacking troops left if the attacker wins)``.
+    losses, expected attacking troops left if the attacker wins)``, each
+    rounded to 12 decimal places (``battle.DECIMALS``), so a sure win is
+    exactly 1.0 on every computer (see ``battle.attacker_win_chance``).
     """
     att, dfn = blitz_table(attackers, defenders, mode)
     win = float(att.sum())
@@ -165,7 +167,12 @@ def blitz_stats(attackers: int, defenders: int, mode: str) -> tuple[float, float
     attacker_losses = lost_if_win + attackers * lose
     defender_losses = defenders * win + float(dfn @ np.arange(len(dfn)))
     survivors = attackers - lost_if_win / win if win > 0 else 0.0
-    return win, attacker_losses, defender_losses, survivors
+    return (
+        round(win, DECIMALS),
+        round(attacker_losses, DECIMALS),
+        round(defender_losses, DECIMALS),
+        round(survivors, DECIMALS),
+    )
 
 
 # ---- The board -----------------------------------------------------------------------

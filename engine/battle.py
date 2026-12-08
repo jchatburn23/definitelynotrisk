@@ -18,7 +18,8 @@ What is in this module
   fought until one side has no troops left, with true-random dice or with
   Balanced Blitz.
 - ``blitz``: plays a whole battle with one random draw from that table.
-- ``attacker_win_chance``: the attacker's chance of winning a battle.
+- ``attacker_win_chance``: the attacker's chance of winning a battle,
+  rounded to 12 decimal places so it's the same on every computer.
 
 Balanced Blitz
 --------------
@@ -307,9 +308,24 @@ def blitz_table(attackers: int, defenders: int, mode: str = "balanced") -> tuple
     return _cached_table(attackers, defenders, mode)
 
 
+#: Win chances for players and bots are rounded to this many decimal places.
+DECIMALS = 12
+
+
+@lru_cache(maxsize=_CACHE_SIZE)
 def attacker_win_chance(attackers: int, defenders: int, mode: str = "balanced") -> float:
-    """The attacker's chance of winning a blitz (see ``blitz_table``)."""
-    return float(_cached_table(attackers, defenders, mode)[0].sum())
+    """The attacker's chance of winning a blitz (see ``blitz_table``),
+    rounded to ``DECIMALS`` (12) decimal places. Kept in memory like the
+    tables, as bots ask for the same battles again and again.
+
+    The tables are built with numpy sums and powers, whose last binary digit
+    can differ between computers (a Mac, Linux, the browser), so a sure win
+    can come out as 1.0 on one and 0.9999999999999999 on another. Rounding
+    makes certain wins and losses exactly 1.0 and 0.0 everywhere, so bots
+    that compare win chances decide the same way on every computer. The
+    tables that ``blitz`` draws from are not rounded.
+    """
+    return round(float(_cached_table(attackers, defenders, mode)[0].sum()), DECIMALS)
 
 
 @lru_cache(maxsize=_CACHE_SIZE)

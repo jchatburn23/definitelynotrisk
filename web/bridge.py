@@ -103,13 +103,32 @@ BOT_KINDS = {
 }
 
 
+try:  # In the browser, Pyodide turns a JavaScript null into jsnull, not None.
+    from pyodide.ffi import jsnull as _JSNULL
+except ImportError:  # plain Python, with no JavaScript around
+    _JSNULL = None
+
+
+def _missing(value) -> bool:
+    """True for None, and for JavaScript's null as Pyodide passes it in."""
+    return value is None or value is _JSNULL
+
+
 def make_bots(seed: int, n: int, kind: str = "random") -> list:
     """``n`` bots of one kind for game ``seed``, seeded like ``random_bots``:
     seat ``p`` gets child ``p`` of ``SeedSequence(seed).spawn(n)``."""
-    if kind not in BOT_KINDS:
-        raise ValueError(f"unknown bots {kind!r} (known: {', '.join(BOT_KINDS)})")
-    make = BOT_KINDS[kind][0]
-    return [make(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(n)]
+    return seat_bots(seed, [kind] * n)
+
+
+def seat_bots(seed: int, kinds: list) -> list:
+    """One bot per seat for game ``seed``, of the kind ``kinds[p]`` names in
+    ``BOT_KINDS``, seeded like ``random_bots``: seat ``p`` gets child ``p``
+    of ``SeedSequence(seed).spawn(len(kinds))``, whatever its kind."""
+    for kind in kinds:
+        if kind not in BOT_KINDS:
+            raise ValueError(f"unknown bots {kind!r} (known: {', '.join(BOT_KINDS)})")
+    children = np.random.SeedSequence(seed).spawn(len(kinds))
+    return [BOT_KINDS[kind][0](np.random.default_rng(s)) for kind, s in zip(kinds, children)]
 
 
 #: Identifies a game log file. Bump LOG_VERSION when its layout changes, or
@@ -171,7 +190,8 @@ class HumanGame:
     Seat ``human_seat`` is the human; every other seat is a bot of the kind
     ``bots`` names in ``BOT_KINDS`` (RandomBot by default), an AI, and the
     page says so (ground rule 7). The engine's rng is ``default_rng(seed)``
-    and the bots come from ``make_bots(seed, 6, bots)``.
+    and the bots come from ``seat_bots``, seeded like ``make_bots(seed, 6,
+    bots)``.
 
     The page asks for ``view()``, which holds everything it shows and every
     move it may offer, all worked out by the engine. It sends the human's
@@ -181,13 +201,17 @@ class HumanGame:
     nothing and comes back with the reason. ``bot_step()`` makes the next bot
     move. Every method returns a JSON string.
 
-    ``autoplay_action()`` asks the bot for the human's seat (of the same
-    kind) what it would do. The page uses it for "let a bot play for me" and
-    for its check mode. With RandomBots, if it makes every human move, the
-    game is exactly game ``seed`` of scripts/random_games.py.
+    ``autoplay_action()`` asks the bot for the human's seat what it would
+    do. It's of the kind ``autoplay`` names, or the same kind as the others
+    if that's None (or JavaScript's null), seeded like the others
+    (``seat_bots``). The page uses it
+    for "let a bot play for me" (the same kind) and for its check mode (a
+    RandomBot, whose moves can always be clicked). With RandomBots, if it
+    makes every human move, the game is exactly game ``seed`` of
+    scripts/random_games.py.
     """
 
-    def __init__(self, seed: int, human_seat: int = 0, bots: str = "random") -> None:
+    def __init__(self, seed: int, human_seat: int = 0, bots: str = "random", autoplay: str | None = None) -> None:
         self.rules = RuleSet()
         n = self.rules.num_players
         if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
@@ -197,8 +221,10 @@ class HumanGame:
         self.seed = seed
         self.human_seat = human_seat
         self.bot_kind = bots
-        self.bots = make_bots(seed, n, bots)  # bots[human_seat] only plays when autoplay asks it to
-        self.bot_name = type(self.bots[0]).__name__
+        self.autoplay_kind = bots if _missing(autoplay) else autoplay
+        kinds = [self.autoplay_kind if p == human_seat else bots for p in range(n)]
+        self.bots = seat_bots(seed, kinds)  # bots[human_seat] only plays when autoplay asks it to
+        self.bot_name = type(self.bots[(human_seat + 1) % n]).__name__
         self._observers = observers(self.bots)  # every bot, the human seat's included, sees every move
         self.rng = np.random.default_rng(seed)
         self.state = new_game(self.rules, self.rng)
@@ -687,11 +713,12 @@ def check_log(log: dict) -> dict:
     }
 
 
-def autoplay_game(seed: int, human_seat: int = 0, bots: str = "random") -> HumanGame:
+def autoplay_game(seed: int, human_seat: int = 0, bots: str = "random", autoplay: str | None = None) -> HumanGame:
     """Play a whole HumanGame through its JSON interface, with the bot for
-    the human's seat choosing every human move: the same steps the page's
-    check mode takes in the browser."""
-    game = HumanGame(seed, human_seat, bots)
+    the human's seat (``autoplay``, as in ``HumanGame``) choosing every human
+    move: the same steps the page's check mode takes in the browser, where
+    ``autoplay`` is "random"."""
+    game = HumanGame(seed, human_seat, bots, autoplay)
     while not game.over():
         if game.your_turn():
             move = json.loads(game.autoplay_action())

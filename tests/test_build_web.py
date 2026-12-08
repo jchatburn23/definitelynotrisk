@@ -311,6 +311,12 @@ def test_reads_the_result_from_chromes_log():
     assert parse_console_line(line) == ("result", payload)
 
 
+def test_reads_the_ready_signal_from_chromes_log():
+    payload = {"bots": "greedy", "seed": 0, "your_turn": True, "over": False, "moves": 31}
+    line = '[1:2:3:INFO:CONSOLE:1290] "PAGE_READY ' + json.dumps(payload) + '", source: http://x/app.js (1290)\n'
+    assert parse_console_line(line) == ("ready", payload)
+
+
 def test_reads_an_error_from_chromes_log():
     line = '[1:2:3:ERROR:CONSOLE:120] "PAGE_ERROR web/py/manifest.json is missing", source: http://x/app.js (120)\n'
     assert parse_console_line(line) == ("error", "web/py/manifest.json is missing")

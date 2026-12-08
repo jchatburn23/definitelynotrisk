@@ -264,6 +264,22 @@ def test_same_seed_gives_same_battles():
     assert play(42) != play(43)
 
 
+
+def test_win_chances_are_rounded_so_sure_results_are_exact():
+    """Rounded to 12 decimal places, so a sure win or loss is exactly 1.0 or
+    0.0 on every computer, whatever the last binary digit of the table's sum
+    (Balanced Blitz 9 v 2 to 9 v 5 are sure wins, section 4.7)."""
+    for defenders in (2, 3, 4, 5):
+        assert b.attacker_win_chance(9, defenders, "balanced") == 1.0
+    assert b.attacker_win_chance(3, 1, "balanced") == 1.0
+    assert b.attacker_win_chance(1, 10, "balanced") == 0.0
+    for attackers, defenders in [(1, 1), (5, 5), (10, 10), (48, 50)]:
+        for mode in b.DICE_MODES:
+            w = b.attacker_win_chance(attackers, defenders, mode)
+            assert w == round(w, 12)
+            assert w == pytest.approx(float(b.blitz_table(attackers, defenders, mode)[0].sum()), abs=1e-12)
+
+
 def test_tables_cannot_be_changed_by_accident():
     att, dfn = b.blitz_table(5, 5)
     with pytest.raises(ValueError):

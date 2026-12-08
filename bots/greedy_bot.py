@@ -31,7 +31,9 @@ easy. Its rules, decision by decision:
 
 Every action it picks is one that ``legal_actions`` lists. Ties are broken
 with the rng passed in, so the same rng gives the same moves (ground rule
-3). Python and numpy only, so it can run in the browser.
+3). Numbers within ``TIE`` (1e-9) of each other count as a tie, and win
+chances are rounded to 12 decimal places, so the moves are the same on every
+computer. Python and numpy only, so it can run in the browser.
 """
 
 from __future__ import annotations
@@ -60,8 +62,29 @@ CARD_CHANCE = 0.6
 #: continent the bot owns puts it under pressure.
 PRESSURE_CHANCE = 0.5
 
+#: Numbers this close count as equal when comparing options, like
+#: HeuristicBot's ``TIE``. Win chances can differ in their last binary digit
+#: between computers, so exact comparisons could break ties differently.
+TIE = 1e-9
+
 _CONTINENT_OF = TERRITORY_CONTINENT.tolist()
 _TERRITORIES = range(NUM_TERRITORIES)
+
+
+def top_items(options: list) -> list:
+    """The items with the highest score from ``(score, item)`` pairs, in the
+    order given. Scores are numbers or tuples of numbers, compared from the
+    first number on. Numbers within ``TIE`` of the highest count as equal:
+    for tuples, every score whose first number is within ``TIE`` of the
+    highest first number stays in, then the same for the second number among
+    those, and so on."""
+    if not isinstance(options[0][0], tuple):
+        top = max(score for score, _ in options)
+        return [item for score, item in options if score >= top - TIE]
+    for i in range(len(options[0][0])):
+        top = max(score[i] for score, _ in options)
+        options = [o for o in options if o[0][i] >= top - TIE]
+    return [item for _, item in options]
 
 
 class GreedyBot:
@@ -91,9 +114,8 @@ class GreedyBot:
 
     def _best(self, options):
         """The item with the highest score from ``(score, item)`` pairs; ties
-        are broken with the rng. Scores may be numbers or tuples."""
-        top = max(score for score, _ in options)
-        best = [item for score, item in options if score == top]
+        (see ``top_items``) are broken with the rng."""
+        best = top_items(options)
         if len(best) == 1:
             return best[0]
         return best[int(self.rng.integers(len(best)))]
@@ -114,8 +136,7 @@ class GreedyBot:
                 options.append((sum(owners[t] == me for t in members) / len(members), c))
         if not options:
             return None
-        top = max(share for share, _ in options)
-        tied = [c for share, c in options if share == top]
+        tied = top_items(options)
         if self.target not in tied:
             self.target = tied[0] if len(tied) == 1 else tied[int(self.rng.integers(len(tied)))]
         return self.target

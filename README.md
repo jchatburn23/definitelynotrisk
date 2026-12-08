@@ -15,7 +15,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 838 tests.
+players (6-player free-for-all by default) in `engine/`. There are 864 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -113,6 +113,7 @@ To check the page against Python without opening a browser yourself:
 ```bash
 python scripts/seed_result.py 7       # game 7's winner and finishing order, in Python
 python scripts/check_browser.py       # plays the page in headless Chrome and compares
+python scripts/check_browser.py --bots heuristic   # the same against HeuristicBots (or greedy)
 ```
 
 ## Same game in the browser
@@ -136,6 +137,30 @@ Deal 0, checked on 2026-12-08:
 Players are numbered by seat, 0 to 5. Deals 7 (player 3 wins; 3, 0, 5, 1, 4,
 2, with your seat second) and 1 matched too, as did every game in the 20-game
 speed test below.
+
+`--bots greedy` and `--bots heuristic` play the other five seats with
+GreedyBots or HeuristicBots, your seat still played by a random bot clicking
+the page; Python plays the same table (`scripts/seed_result.py --bots`).
+Deal 0 matched for both on 2026-12-08: against GreedyBots, player 4 wins after
+14 rounds and 607 moves (finishing order 4, 5, 2, 1, 0, 3); against
+HeuristicBots, player 3 wins after 62 rounds and 2,714 moves (3, 4, 2, 5, 1,
+0), each with the same game log and SHA-256 on both sides. Every run also
+opens the page normally, as a visitor would, once for each kind of bot, and
+checks that the bots play up to your first turn with no error and with the
+same moves as in Python.
+
+## Same game on every computer
+
+Bot decisions use win chances rounded to 12 decimal places and treat scores
+within 1e-9 of each other as ties, broken by the bot's own random numbers.
+The blitz tables are built with numpy sums and powers, whose last binary
+digit can differ between computers, so without this a sure win could be 1.0
+on one machine and 0.9999999999999999 on another, and a bot choosing between
+two sure wins would pick differently. (The tables the dice are drawn from
+aren't rounded.) `tests/test_reproducible.py` holds fingerprints (SHA-256 of
+the finishing order, rounds and moves) of 14 games made on the Mac: GreedyBot
+mirrors, HeuristicBot against GreedyBots and HeuristicBot mirrors. They must
+come out the same on any computer.
 
 ## Bots and results
 
@@ -178,33 +203,42 @@ deal, so the luck of the deal and of the turn order evens out. Every bot
 meets the same deals. Chance in 6-player FFA is a 16.7% win rate and an
 average finishing position of 3.5 (1 is first, 6 last). Seeds 0 to 999, so
 6,000 games each, run on 2026-12-08 after the fix to trading after a
-knockout:
+knockout; the GreedyBot and HeuristicBot rows were run again the same day
+once bot decisions became the same on every computer (above):
 
 | One bot v five | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
 |---|---|---|---|---|---|
 | RandomBot v 5 RandomBots | 1,000 | 16.7% (15.7% to 17.6%) | 75 (1.2%) | 3.48 (3.44 to 3.53) | 97.4 |
-| GreedyBot v 5 RandomBots | 5,558 | **92.6%** (91.9% to 93.3%) | 3 (0.1%) | **1.22** (1.20 to 1.24) | 19.6 |
-| GreedyBot v 5 GreedyBots | 937 | 15.6% (14.7% to 16.6%) | 0 | 3.50 (3.45 to 3.54) | 17.9 |
-| RandomBot v 5 GreedyBots | 2 | **0.03%** (0.01% to 0.12%) | 0 | **5.30** (5.27 to 5.33) | 16.6 |
+| GreedyBot v 5 RandomBots | 5,544 | **92.4%** (91.7% to 93.0%) | 3 (0.1%) | **1.23** (1.21 to 1.25) | 20.0 |
+| GreedyBot v 5 GreedyBots | 1,011 | 16.9% (15.9% to 17.8%) | 0 | 3.52 (3.48 to 3.56) | 17.8 |
+| RandomBot v 5 GreedyBots | 0 | **0%** (0% to 0.06%) | 0 | **5.29** (5.26 to 5.32) | 16.7 |
 | HeuristicBot v 5 RandomBots | 5,992 | **99.9%** (99.7% to 99.9%) | 0 | **1.00** (1.00 to 1.01) | 10.9 |
-| HeuristicBot v 5 GreedyBots | 3,496 | **58.3%** (57.0% to 59.5%) | 0 | **2.20** (2.16 to 2.24) | 19.7 |
+| HeuristicBot v 5 GreedyBots | 3,483 | **58.1%** (56.8% to 59.3%) | 0 | **2.22** (2.18 to 2.26) | 19.6 |
 | HeuristicBot v 5 HeuristicBots | 965 | 16.1% (15.2% to 17.0%) | 0 | 3.51 (3.47 to 3.55) | 44.1 |
 
-The RandomBot mirror lands on chance. The GreedyBot mirror lands just under
-it, which should be luck, since all six bots are the same: on 2,000 other
-seeds (12,000 games) it gives 16.2% (15.5% to 16.8%). GreedyBot beats random
-play almost every time, and a RandomBot won only 2 of 6,000 games among
-GreedyBots. Among GreedyBots, playing first helps a little: the bot that moved
-first won 18.7% of its games (95% CI 16.4% to 21.2%). Win rates use the Wilson
-score interval; finishing positions use the mean ± 1.96 standard errors.
+The RandomBot and GreedyBot mirrors land on chance, as they should with six
+identical bots; on 2,000 other seeds (12,000 games) the GreedyBot mirror gives
+16.2% (15.6% to 16.9%). GreedyBot beats random play almost every time, and a
+RandomBot won none of 6,000 games among GreedyBots. Among GreedyBots, playing
+first helps a little: the bot that moved first won 19.2% of its games (95% CI
+16.9% to 21.8%). Win rates use the Wilson score interval; finishing positions
+use the mean ± 1.96 standard errors.
 
-Before the fix (2026-12-07) the first four rows were 16.2%, 92.2%, 16.1% and
-0%, so the fix moved them only a little.
+Before the knockout trading fix (2026-12-07) the first four rows were 16.2%,
+92.2%, 16.1% and 0%, so the fix moved them only a little. Making bot
+decisions the same on every computer changed almost every game with
+GreedyBots in it (94% to 99% of them): GreedyBot often has several sure wins
+to choose from, and before, the last binary digit of each win chance picked
+one, where now its random numbers do. The results barely moved: the
+GreedyBot rows were 92.6%, 15.6% and 0.03% (2 wins) before, and HeuristicBot
+against GreedyBots 58.3%. The HeuristicBot mirror and HeuristicBot against
+RandomBots changed in only 2 and 1 of their 6,000 games, with the same
+results.
 
 HeuristicBot, with its hand-set `DEFAULT` weights, wins 58% of its games
 against five GreedyBots, three and a half times chance, and its average
-finishing position is 2.2. It wins from every place in the turn order, from 61% when it
-moves first to 53% when it moves last. Against random play it lost 8 games
+finishing position is 2.2. It wins from every place in the turn order, from
+64% when it moves first to 51% when it moves last. Against random play it lost 8 games
 in 6,000. Among six HeuristicBots the win rate is chance again, as it should
 be, and no game was drawn, but their games last more than twice as long as
 GreedyBots' (44 rounds), because they don't attack without a reason and
@@ -244,12 +278,15 @@ Six `GreedyBot`s, measured with `eval/tournament.py` (600 games on one core,
 
 | | Games per second |
 |---|---|
-| One core | 81 |
-| All 10 cores | 507 |
+| One core | 82 |
+| All 10 cores | 548 |
 
 GreedyBot games are much shorter, 18 rounds and about 840 moves, because the
-bots attack. So GreedyBot plays about 68,000 moves a second on one core, about
-the same as random bots.
+bots attack. So GreedyBot plays about 69,000 moves a second on one core, about
+the same as random bots. (Measured again on 2026-12-08 after the change that
+makes bot decisions the same on every computer. Rounding every win chance
+first cost GreedyBot 12% of its speed, so the rounded chances are now kept
+in memory like the tables, which more than won it back.)
 
 Six `HeuristicBot`s, measured the same way (600 games on one core, 6,000 on
 all cores, 2026-12-08):
@@ -265,8 +302,8 @@ attack without a reason. And each move costs about 75 microseconds, five
 times a random bot's: at every decision the bot works out every candidate's
 features in plain Python, including the best attack it could make after
 each placement or fortify. The engine's own work is under a tenth of that.
-With one HeuristicBot at a table of GreedyBots, one core plays 33.5 games a
-second (600 games); against five RandomBots, 57.
+With one HeuristicBot at a table of GreedyBots, one core plays 34.4 games a
+second (600 games); against five RandomBots, 58.
 
 In the browser, the same Python runs at about half the speed it does on the
 Mac. Both sides

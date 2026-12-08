@@ -78,8 +78,11 @@ function setStatus(text, kind = "") {
 }
 
 function fail(err) {
-  console.error(`PAGE_ERROR ${err.message}`); // read by scripts/check_browser.py
   const lines = String(err.message).trim().split("\n");
+  // scripts/check_browser.py reads Chrome's log line by line, so it gets the
+  // line that says what went wrong (a Python error's last line), then the rest.
+  console.error(`PAGE_ERROR ${lines[lines.length - 1]}`);
+  if (lines.length > 1) console.error(err.message);
   setStatus(`Something went wrong: ${lines[lines.length - 1]}`, "error");
   document.body.dataset.state = "error";
 }
@@ -994,7 +997,14 @@ function newGame(seed) {
   $("banners").replaceChildren();
   $("log").replaceChildren();
   $("end").hidden = true;
-  game = python.bridge.HumanGame(seed, humanSeat, botsFromBox());
+  // In check mode a RandomBot plays your seat, whatever the other bots, as
+  // its moves can always be clicked; otherwise a bot of the same kind does
+  // when you hand it your seat. (Leave the argument out rather than pass
+  // null: Pyodide turns a JavaScript null into jsnull, not None.)
+  const kind = botsFromBox();
+  game = checkMode
+    ? python.bridge.HumanGame(seed, humanSeat, kind, "random")
+    : python.bridge.HumanGame(seed, humanSeat, kind);
   applyReply(JSON.parse(game.start()));
   $("bot-about").textContent = view.bots.about;
   document.title = `Strategy game: deal ${seed} v ${view.bots.name}s`;
@@ -1060,12 +1070,13 @@ async function speedTest() {
 
 // ---- Check mode (?check=1), for scripts/check_browser.py ------------------------------------
 //
-// A RandomBot chooses each of your moves, and the page makes it the way you
-// would: by clicking the highlighted markers and the buttons, and setting
-// the sliders. The buttons send the JSON moves to the engine. Any move the
-// page can't click, or that doesn't come out as exactly that one move, stops
-// the check. Afterwards the page replays its own log, runs the speed test
-// and logs everything to the console.
+// A RandomBot chooses each of your moves (whichever bots fill the other
+// seats, ?bots=...), and the page makes it the way you would: by clicking
+// the highlighted markers and the buttons, and setting the sliders. The
+// buttons send the JSON moves to the engine. Any move the page can't click,
+// or that doesn't come out as exactly that one move, stops the check.
+// Afterwards the page replays its own log, runs the speed test and logs
+// everything to the console.
 
 function clickMarker(t) {
   const marker = markers[t];
@@ -1164,6 +1175,7 @@ async function checkRun(seed) {
   const own = JSON.parse(game.check_own_log());
   const speed = await speedTest();
   const out = {
+    bots: view.bots.kind,
     result: view.result,
     log: { ...summary, replay_same_state: own.same_state, replay_same_result: own.same_result },
     animations: animationsOn(),
@@ -1263,8 +1275,16 @@ if ([...$("bots").options].some((o) => o.value === params.get("bots"))) $("bots"
       document.body.dataset.state = "done";
       return;
     }
-    newGame(seedFromBox());
+    const started = newGame(seedFromBox());
     document.body.dataset.state = "ready";
+    // Once the bots have played up to your first turn, say so in the console:
+    // scripts/check_browser.py opens the page normally too, for each kind of
+    // bot, and checks the game starts with no errors.
+    started.then(() => {
+      if (document.body.dataset.state === "error" || view === null) return;
+      const ready = { bots: view.bots.kind, seed: view.seed, your_turn: view.your_turn, over: view.over, moves: view.moves };
+      console.log(`PAGE_READY ${JSON.stringify({ ...ready, log: JSON.parse(game.log_summary()) })}`);
+    });
   } catch (err) {
     fail(err);
   }

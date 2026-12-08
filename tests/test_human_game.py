@@ -22,6 +22,7 @@ from engine.game import new_game, play_game, reinforcements, winner
 from engine.rules import RuleSet
 from scripts import replay_log as replay_script
 from scripts.seed_result import seed_result
+from web import bridge
 from web.bridge import (
     BOT_KINDS,
     LOG_FORMAT,
@@ -34,6 +35,7 @@ from web.bridge import (
     log_digest,
     make_bots,
     replay_log,
+    seat_bots,
 )
 
 ALASKA = m.TERRITORY_INDEX["alaska"]
@@ -732,6 +734,47 @@ def test_a_whole_game_against_greedybots_through_json_and_its_log_replays(seed, 
     # game as six GreedyBots playing directly.
     state, moves = play_game(RuleSet(), make_bots(seed, 6, "greedy"), np.random.default_rng(seed))
     assert v["result"]["winner"] == winner(state) and v["result"]["moves"] == moves
+
+
+def test_seat_bots_seeds_every_seat_as_make_bots_does_whatever_its_kind():
+    mixed = seat_bots(4, ["random", "greedy", "greedy", "random", "greedy", "greedy"])
+    assert [type(b) for b in mixed] == [RandomBot, GreedyBot, GreedyBot, RandomBot, GreedyBot, GreedyBot]
+    assert [b.rng.bit_generator.state for b in mixed] == [b.rng.bit_generator.state for b in random_bots(4, 6)]
+    with pytest.raises(ValueError, match="unknown bots 'clever'"):
+        seat_bots(0, ["random", "clever"])
+
+
+def test_a_randombot_can_play_your_seat_against_other_bots():
+    # As in the page's check mode, so every move it makes can be clicked.
+    game = HumanGame(3, human_seat=2, bots="greedy", autoplay="random")
+    assert isinstance(game.bots[2], RandomBot)
+    assert all(isinstance(b, GreedyBot) for p, b in enumerate(game.bots) if p != 2)
+    assert view(game)["bots"]["name"] == "GreedyBot"
+    assert HumanGame(3, human_seat=2, bots="greedy").bots[2].__class__ is GreedyBot  # the same kind by default
+    with pytest.raises(ValueError, match="unknown bots 'clever'"):
+        HumanGame(0, bots="greedy", autoplay="clever")
+
+
+def test_javascripts_null_means_a_bot_of_the_same_kind(monkeypatch):
+    # In the browser Pyodide passes JavaScript's null in as jsnull, not None
+    # (pyodide.ffi.jsnull, which plain Python can't import): a stand-in here.
+    jsnull = object()
+    monkeypatch.setattr(bridge, "_JSNULL", jsnull)
+    game = HumanGame(3, human_seat=2, bots="greedy", autoplay=jsnull)
+    assert isinstance(game.bots[2], GreedyBot)
+    assert game.autoplay_kind == "greedy"
+
+
+@pytest.mark.parametrize("bots", ["random", "greedy", "heuristic"])
+def test_check_mode_game_matches_seed_result(bots):
+    """The game scripts/check_browser.py compares: a RandomBot in seat 0
+    against five bots, through the page's JSON interface, is the game
+    seed_result plays directly, and its log replays."""
+    game = autoplay_game(1, bots=bots, autoplay="random")
+    assert view(game)["result"] == seed_result(1, bots)
+    log = json.loads(game.log())
+    check = check_log(log)
+    assert check["same_state"] and check["same_result"]
 
 
 def test_unknown_bots_are_refused():

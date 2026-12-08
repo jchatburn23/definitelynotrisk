@@ -8,7 +8,7 @@ thresholds. Small boards check each rule on its own.
 import numpy as np
 import pytest
 
-from bots.greedy_bot import ATTACK_CHANCE, CARD_CHANCE, GreedyBot
+from bots.greedy_bot import ATTACK_CHANCE, CARD_CHANCE, TIE, GreedyBot, top_items
 from bots.random_bot import RandomBot
 from engine import map_classic as m
 from engine.actions import Attack, EndAttack, Fortify, MoveIn, Place, SkipFortify, TradeCards, legal_actions
@@ -163,6 +163,27 @@ def test_ties_between_sets_are_broken_by_the_rng():
     picks = {choose(state, seed) for seed in range(20)}
     assert picks == {TradeCards(s) for s in [(ALASKA, NORTHWEST, GREENLAND), (ALBERTA, NORTHWEST, GREENLAND),
                                              (WESTERN_US, NORTHWEST, GREENLAND)]}  # fmt: skip
+
+
+
+def test_scores_within_1e_9_count_as_a_tie():
+    # A sure win can come out as 1.0 on one computer and 0.9999999999999999
+    # on another; both must tie, so the rng breaks the tie the same way.
+    assert top_items([(1.0, "a"), (0.9999999999999999, "b"), (0.99, "c")]) == ["a", "b"]
+    assert top_items([(0.5, "a"), (0.5 - TIE / 2, "b"), (0.5 - 2 * TIE, "c")]) == ["a", "b"]
+    assert top_items([(3, "a"), (2, "b")]) == ["a"]
+
+
+def test_tuple_scores_tie_number_by_number():
+    options = [
+        ((True, 0, 1.0), "a"),
+        ((True, 0, 0.9999999999999999), "b"),  # ties with a
+        ((True, 0, 0.9), "c"),  # loses on the last number
+        ((False, 5, 1.0), "d"),  # loses on the first
+    ]
+    assert top_items(options) == ["a", "b"]
+    # A near-tie on an early number doesn't decide; the next number does.
+    assert top_items([((1.0, 1), "a"), ((1.0 - 1e-15, 2), "b")]) == ["b"]
 
 
 def test_it_places_everything_where_it_can_best_attack_its_target_continent():

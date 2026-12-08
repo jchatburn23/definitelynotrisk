@@ -79,6 +79,15 @@ def test_win_chance_and_expected_losses_come_from_the_exact_tables(mode):
     assert f["expected_kills"] == pytest.approx(killed / (5 + 3))  # of all the defender's
 
 
+
+def test_blitz_results_are_rounded_so_sure_wins_are_exact():
+    # Balanced Blitz 9 v 4 is a sure win (section 4.7): exactly 1.0 everywhere.
+    assert blitz_stats(9, 4, "balanced")[0] == 1.0
+    for a, d in [(7, 5), (12, 3), (4, 6)]:
+        for value in blitz_stats(a, d, "balanced"):
+            assert value == round(value, 12)
+
+
 def test_expected_results_match_a_simulation():
     """The expectations follow the table exactly; a fixed-seed simulation of
     the same blitz lands close to them."""
@@ -249,7 +258,11 @@ def test_removes_threat_for_a_stack_next_to_a_continent_i_own():
 
 def test_defend_continent_rewards_guarding_a_threatened_border():
     state = south_america_owned(phase="reinforce", armies_to_place=6)
-    assert place(state, ("brazil", 6))["defend_continent"] > place(state, ("brazil", 2))["defend_continent"] > 0
+    assert place(state, ("brazil", 6))["defend_continent"] > place(state, ("brazil", 4))["defend_continent"] > 0
+    # Under Balanced Blitz, North Africa's 9 attackers take Brazil for sure
+    # with 2 or 4 there (9 v 4 is exactly 1.0, section 4.7), so 2 more
+    # changes nothing.
+    assert place(state, ("brazil", 2))["defend_continent"] == 0
     assert place(state, ("argentina", 6))["defend_continent"] == 0  # nothing threatens it
     assert place(state, ("western_europe", 6))["defend_continent"] == 0  # not in a continent I own
 
