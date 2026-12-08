@@ -22,8 +22,22 @@ where they'll attack what it wants to attack, judged with the same weights.
 
 **Public information only.** A ``Context`` reads the board, whose turn it
 is, the bot's own hand, how many cards everyone holds and the bot's
-``Memory`` (bots/memory.py). It never reads other players' cards or the draw
-pile (CLAUDE.md section 6).
+``Memory`` (bots/memory.py), which includes the traded cards known to be in
+the draw pile. It never reads other players' cards or the draw pile itself
+(CLAUDE.md section 6).
+
+**Trade or wait** (the ``cards`` group, M5 step 1). Skipping an optional
+trade scores only ``cards_held``; each set's features say what waiting might
+add (``wait_for_ten``: the odds of the next card, from bots/deck.py), whether
+waiting still ends in a forced trade at 5 next turn, and how much the armies
+are needed now: against a threat to a continent I own, or for a knockout
+they'd make possible.
+
+**Knockouts this turn** (``kill_*``, M5 step 1) come from the knockout
+planner (bots/knockout.py): the chance of taking every territory the
+defender holds this turn, from one stack or several, if I start with this
+attack, and what their cards would bring: a trade straight away, the armies
+of the forced trades, and the chance of a second knockout after.
 
 **Exact dice.** Win chances and expected losses come from the exact blitz
 tables in engine/battle.py, with the game's dice mode (Balanced Blitz by
@@ -38,8 +52,10 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from bots.deck import deck_size, forced_trade_armies, next_card_odds, symbol_counts, ten_or_wild_chance
+from bots.knockout import KO_MAX, Planner
 from bots.odds import blitz_stats
-from engine.cards import MUST_TRADE_AT, is_wild
+from engine.cards import MUST_TRADE_AT, ONE_OF_EACH_VALUE, fixed_value, is_wild
 from engine.game import trade_value
 from engine.map_classic import (
     CONTINENT_BONUS,
@@ -72,6 +88,11 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("trade_armies", "board", "trade: armies the set pays, +2 territory bonus included, / 10"),
     ("cards_held", "board", "trade or skip it: cards I'd hold afterwards / 5"),
     ("spends_wild", "board", "trade: wild cards in the set / 2"),
+    # Cards: trade now or wait (only trades and skipping them)
+    ("wait_for_ten", "cards", "trade: the chance my next card is a wild or turns my hand into one holding a 10 x (10 - what this set pays) / 10: what waiting might add. The odds come from the unseen cards (the deck less my hand and the traded cards known to be in the pile; bots/deck.py). Fixed cards only"),
+    ("forced_next_turn", "cards", "trade: 1 if I hold 4 or more cards, so if I wait and draw a card I must trade at 5 next turn anyway"),
+    ("trade_defends", "cards", "trade: how much the set's armies cut the biggest threat to a continent I own, if they and my reinforcements all went on the territory there that most needs them: the cut in the best enemy stack's blitz chance of taking it x bonus / 7"),
+    ("trade_knockout", "cards", "trade: how much the set's armies raise my best chance of knocking out a player holding cards this turn (the knockout planner, with my reinforcements and the set's armies placed first)"),
     # Threats and the leader
     ("target_strength", "threats", "attack: W x the defender's strength, the average of its shares of territories, troops and income"),
     ("target_income", "threats", "attack: W x the armies the defender got last turn (cards included) / the most anyone got"),
@@ -88,6 +109,10 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("prey", "knockout", "attack: W x how easy and rewarding the defender is to knock out soon: their cards / 5 x (1 - their troops / mine) x (1 - (their territories - 1) / 8)"),
     ("my_knockout_risk", "knockout", "attack, trade: change in my own risk of being such prey, my cards / 5 x (1 - my troops / the strongest opponent's)"),
     ("leaves_prey", "knockout", "attack (ending attacks scores 0): the change it makes to how easy and rewarding the defender is for the leader to knock out next turn, if the defender holds cards and borders the leader and neither of us is the leader: what their cards pay the leader x (1 - their troops / the leader's troops and income) x (1 - (their territories - 1) / 8)"),
+    ("kill_chance", "knockout", "attack: the knockout planner's chance of taking every territory the defender holds this turn, starting with this attack (bots/knockout.py; W itself on their last territory; 0 if they hold more than 4)"),
+    ("kill_cards", "knockout", "attack: kill_chance x what their cards give me: 1 if theirs and mine make 5 or more (a trade straight away), otherwise their cards / 5"),
+    ("kill_armies", "knockout", "attack: kill_chance x the armies the forced trades after that knockout would pay mid-turn / 10 (their cards drawn from the unseen ones)"),
+    ("kill_chain", "knockout", "attack: kill_chance x the best chance of knocking out another player this turn after it, with those armies placed first: a knockout chain"),
     # Greed limits
     ("thin_after", "greed", "attack: W x the chance the strongest enemy stack next to the captured territory takes it back, if the troops expected to survive all move in"),
     ("bonus_breaks", "greed", "attack: W if it breaks a player's continent bonus after I've already broken another player's this turn"),
@@ -113,14 +138,24 @@ NUM_FEATURES = len(FEATURES)
     ATTACK, FORTIFY, TRADE,
     WIN_CHANCE, EXPECTED_LOSSES, EXPECTED_KILLS, CONTINENT_INCOME, CONTINENT_HOLDABLE, TAKES_CONTINENT,
     BREAKS_CONTINENT, EARNS_CARD, BORDER_EXPOSURE, STACK, TRADE_ARMIES, CARDS_HELD, SPENDS_WILD,
+    WAIT_FOR_TEN, FORCED_NEXT_TURN, TRADE_DEFENDS, TRADE_KNOCKOUT,
     TARGET_STRENGTH, TARGET_INCOME, TARGET_CLOSENESS, LEADER_GAP, PRESS_WIN, REMOVES_THREAT, DEFEND_CONTINENT,
     FEEDS_LEADER, CONTAIN_LEADER,
-    KNOCKOUT, KNOCKOUT_CARDS, PREY, MY_KNOCKOUT_RISK, LEAVES_PREY,
+    KNOCKOUT, KNOCKOUT_CARDS, PREY, MY_KNOCKOUT_RISK, LEAVES_PREY, KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN,
     THIN_AFTER, BONUS_BREAKS, BECOMES_LEADER, BONUS_RETALIATION,
     TRUCE_PARTNER, HIT_BACK, GRUDGE, ONGOING_WAR, JOIN_IN, BONUS_TRUCE, KINGMAKING,
 ) = range(NUM_FEATURES)  # fmt: skip
 assert FEATURE_NAMES[KINGMAKING] == "kingmaking" and FEATURE_NAMES[STACK] == "stack"
 assert FEATURE_NAMES[LEAVES_PREY] == "leaves_prey" and FEATURE_NAMES[BONUS_TRUCE] == "bonus_truce"
+assert FEATURE_NAMES[WAIT_FOR_TEN] == "wait_for_ten" and FEATURE_NAMES[KILL_CHAIN] == "kill_chain"
+
+#: The features added in M5 step 1 (trade or wait, the knockout planner).
+#: They cost time to work out, so a bot whose weight for one is 0 skips it
+#: (``Context(skip=...)``): bots without them play exactly as before.
+SKIPPABLE: frozenset[int] = frozenset(
+    {WAIT_FOR_TEN, FORCED_NEXT_TURN, TRADE_DEFENDS, TRADE_KNOCKOUT, KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN}
+)
+_KILL = frozenset({KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN})
 
 #: Quiet turns for a full-strength truce_partner (bots/memory.py counts them).
 TRUCE_FULL = 8
@@ -256,11 +291,17 @@ class Context:
 
     ``next_turn=True`` is for fortifying, the end of the turn: attacks it
     considers are next turn's, so a first capture would earn a card again.
+
+    ``skip`` is a set of feature indices from ``SKIPPABLE`` not to work out
+    (HeuristicBot passes those it gives weight 0, as they cost time).
     """
 
-    def __init__(self, state, me: int, memory=None, next_turn: bool = False) -> None:
+    def __init__(self, state, me: int, memory=None, next_turn: bool = False, skip=frozenset()) -> None:
         self.state = state
         self.me = me
+        self.memory = memory
+        self.skip = skip
+        self.kill_on = not _KILL <= skip
         self.mode = state.rules.dice_mode
         self.cards_in_play = state.rules.card_mode != "none"
         self.owners = owners = state.owners.tolist()
@@ -335,6 +376,13 @@ class Context:
         self._hit_back: dict[int, float] = {}
         self._prey_now: dict[int, float | None] = {}
         self._take: dict[tuple[int, int], float] = {}
+        self._planner: Planner | None = None
+        self._kill: dict[tuple[int, int, int], list] = {}
+        self._kill_armies: dict[int, float] = {}
+        self._kill_chain: dict[int, float] = {}
+        self._defends: dict[int, float] = {}
+        self._knockout_gain: dict[int, float] = {}
+        self._ten: float | None = None
 
     # -- Small facts --
 
@@ -570,9 +618,10 @@ class Context:
             leaves = after - now
         return win, lost / self.my_troops, killed / their_troops, thin, risk, leaves
 
-    def attack_terms(self, n: int, attackers: int) -> list:
+    def attack_terms(self, n: int, attackers: int, source: int | None = None) -> list:
         """Every term of a blitz on enemy territory ``n`` with ``attackers``
-        troops."""
+        troops, from ``source`` (needed for the ``kill_*`` terms; without it
+        they're left out)."""
         U, V = self.target_terms(n)
         win, losses, kills, thin, risk, leaves = self.attack_extras(n, attackers)
         terms = list(U)
@@ -583,7 +632,78 @@ class Context:
             terms.append((FEEDS_LEADER, feeds * losses))
         if leaves:
             terms.append((LEAVES_PREY, leaves))
+        if source is not None:
+            terms += self.kill_terms(source, n, attackers)
         return terms
+
+    # -- Knockouts this turn (the planner) --
+
+    @property
+    def planner(self) -> Planner:
+        """The knockout planner for this board (bots/knockout.py), made when
+        first needed."""
+        if self._planner is None:
+            self._planner = Planner(self.owners, self.armies, self.me, self.mode)
+        return self._planner
+
+    def pile_known(self) -> tuple:
+        """The traded cards my memory knows are in the draw pile."""
+        return tuple(self.memory.pile_known) if self.memory is not None else ()
+
+    def kill_terms(self, source: int, n: int, attackers: int) -> list:
+        """The ``kill_*`` terms of blitzing enemy territory ``n`` from
+        ``source`` with ``attackers`` troops."""
+        if not self.kill_on:
+            return []
+        d = self.owners[n]
+        if self.stats.territories[d] > KO_MAX:
+            return []
+        key = (source, n, attackers)
+        got = self._kill.get(key)
+        if got is not None:
+            return got
+        chance = self.planner.opening(d, source, n, attackers)[0]
+        got = []
+        if chance > 0:
+            skip = self.skip
+            if KILL_CHANCE not in skip:
+                got.append((KILL_CHANCE, chance))
+            if KILL_CARDS not in skip and self.cards_in_play and self.cards[d]:
+                payout = 1.0 if len(self.hand) + self.cards[d] >= MUST_TRADE_AT else self.cards[d] / 5
+                got.append((KILL_CARDS, chance * payout))
+            if KILL_ARMIES not in skip:
+                armies = self.kill_armies(d)
+                if armies:
+                    got.append((KILL_ARMIES, chance * armies / 10))
+            if KILL_CHAIN not in skip:
+                chain = self.kill_chain(d)
+                if chain:
+                    got.append((KILL_CHAIN, chance * chain))
+        self._kill[key] = got
+        return got
+
+    def kill_armies(self, d: int) -> float:
+        """The armies I'd expect from the forced trades after knocking out
+        ``d`` and taking their cards (0 if I'd hold fewer than 5)."""
+        got = self._kill_armies.get(d)
+        if got is None:
+            got = 0.0
+            if self.cards_in_play and self.cards[d]:
+                state = self.state
+                got = forced_trade_armies(state.rules, self.hand, self.cards[d], state.sets_traded, self.pile_known())
+            self._kill_armies[d] = got
+        return got
+
+    def kill_chain(self, d: int) -> float:
+        """The best chance of a second knockout this turn once the best plan
+        to knock out ``d`` has worked, with the armies of the forced trades
+        their cards bring placed first."""
+        got = self._kill_chain.get(d)
+        if got is None:
+            plan = self.planner.best(d)
+            got = 0.0 if plan is None else self.planner.next_knockout(plan, int(round(self.kill_armies(d))))
+            self._kill_chain[d] = got
+        return got
 
     # -- Placing, moving in, fortifying --
 
@@ -662,7 +782,74 @@ class Context:
         risk = self.risk(held, self.my_troops + armies) - self.risk_now
         if risk:
             terms.append((MY_KNOCKOUT_RISK, risk))
+        skip = self.skip
+        if WAIT_FOR_TEN not in skip and self.state.rules.card_mode == "fixed":
+            value = fixed_value(cards)
+            if value < ONE_OF_EACH_VALUE:
+                chance = self.ten_or_wild()
+                if chance:
+                    terms.append((WAIT_FOR_TEN, chance * (ONE_OF_EACH_VALUE - value) / 10))
+        if FORCED_NEXT_TURN not in skip and len(self.hand) >= MUST_TRADE_AT - 1:
+            terms.append((FORCED_NEXT_TURN, 1.0))
+        if TRADE_DEFENDS not in skip:
+            cut = self.defends(gain.armies)
+            if cut:
+                terms.append((TRADE_DEFENDS, cut))
+        if TRADE_KNOCKOUT not in skip:
+            more = self.knockout_gain(gain.armies)
+            if more:
+                terms.append((TRADE_KNOCKOUT, more))
         return terms
+
+    def ten_or_wild(self) -> float:
+        """The chance my next card is a wild or turns my whole hand into one
+        holding a 10, from the unseen cards (bots/deck.py)."""
+        if self._ten is None:
+            rules = self.state.rules
+            pile = deck_size(rules) - sum(self.cards)  # public: the deck less every hand
+            odds = next_card_odds(rules, self.hand, self.pile_known(), pile)
+            self._ten = ten_or_wild_chance(symbol_counts(self.hand), odds)
+        return self._ten
+
+    def defends(self, armies: int) -> float:
+        """How much ``armies`` more cut the biggest threat to a continent I
+        own, on top of my armies still to place, if all went on the
+        territory there where they cut it most (x bonus / 7)."""
+        got = self._defends.get(armies)
+        if got is None:
+            got = 0.0
+            owners, stacks, me = self.owners, self.armies, self.me
+            to_place = self.state.armies_to_place if self.state.current_player == me else 0
+            for t in _TERRITORIES:
+                if owners[t] == me and self.enemy_adjacent(t):
+                    g = self.guard(t)
+                    if g:
+                        a = stacks[t] + to_place
+                        cut = g * (self.take_chance(t, a) - self.take_chance(t, a + armies))
+                        if cut > got:
+                            got = cut
+            self._defends[armies] = got
+        return got
+
+    def knockout_gain(self, armies: int) -> float:
+        """How much ``armies`` more raise my best chance of knocking out a
+        player holding cards this turn, on top of my armies still to place
+        (the knockout planner, placing them all on the best stack)."""
+        got = self._knockout_gain.get(armies)
+        if got is None:
+            got = 0.0
+            victims = [d for d in self.planner.victims() if self.cards[d]] if self.cards_in_play else []
+            if victims:
+                to_place = self.state.armies_to_place if self.state.current_player == self.me else 0
+                planner = self.planner
+
+                def best(extra):
+                    plans = [planner.best(d, extra) for d in victims]
+                    return max((p.chance for p in plans if p is not None), default=0.0)
+
+                got = best(to_place + armies) - best(to_place)
+            self._knockout_gain[armies] = got
+        return got
 
     def skip_trade_terms(self) -> list:
         """Terms for not trading (when that's allowed)."""

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import inspect
 import json
@@ -256,6 +257,15 @@ def ask(site, method, path, body=None, headers=None):
 def test_listens_on_127_0_0_1_only(site):
     assert site.server.server_address[0] == "127.0.0.1"
     assert "host" not in inspect.signature(make_server).parameters  # deliberately not configurable
+
+
+def test_many_requests_at_once_all_get_an_answer(site):
+    # The page fetches its Python files all at once; with Python's default
+    # queue of 5 waiting connections one was sometimes refused.
+    assert site.server.request_queue_size >= 64
+    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+        statuses = list(pool.map(lambda _: ask(site, "GET", "/")[0], range(48)))
+    assert statuses == [200] * 48
 
 
 def test_serves_the_files_in_web(site):

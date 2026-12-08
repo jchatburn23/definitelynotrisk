@@ -59,9 +59,9 @@ AUSTRALIA = ("indonesia", "new_guinea", "western_australia", "eastern_australia"
 
 
 def test_every_feature_has_a_unique_name_a_group_and_a_meaning():
-    assert 20 <= len(FEATURES) <= 45
+    assert 20 <= len(FEATURES) <= 50
     assert len(set(FEATURE_NAMES)) == len(FEATURE_NAMES)
-    assert set(FEATURE_GROUPS.values()) == set(GROUPS) == {"decision", "board", "threats", "knockout", "greed", "relations"}
+    assert set(FEATURE_GROUPS.values()) == set(GROUPS) == {"decision", "board", "cards", "threats", "knockout", "greed", "relations"}
     assert all(description for _, _, description in FEATURES)
     assert set(DEFAULT) == set(FEATURE_NAMES)
 
@@ -520,9 +520,18 @@ def test_kingmaking_is_knocking_out_a_minor_player_while_the_leader_runs_away():
 # ---- Against real games ------------------------------------------------------------------
 
 
+# Features that can stay 0 through these three games with the champion's
+# weights: a knockout whose forced trade sets up a second knockout, a trade
+# whose armies make a knockout possible, and knocking out a minor player
+# while the leader runs away. Hand-made boards test them (test_knockout.py,
+# test_trade_or_wait.py and
+# test_kingmaking_is_knocking_out_a_minor_player_while_the_leader_runs_away).
+RARE = {"kill_chain", "trade_knockout", "kingmaking"}
+
+
 def test_scores_equal_weights_dot_features_and_every_feature_gets_used():
     """In real games, every candidate's score is exactly weights · features,
-    and every feature is non-zero somewhere."""
+    and every feature, bar a few rare ones, is non-zero somewhere."""
     seen = set()
     checked = 0
     for seed, rules in [(1, RuleSet()), (2, RuleSet()), (4, RuleSet(fortify_mode="adjacent"))]:
@@ -544,4 +553,4 @@ def test_scores_equal_weights_dot_features_and_every_feature_gets_used():
                 b.observe(state, action, after)
             state, decisions = after, decisions + 1
     assert checked > 10_000
-    assert seen == set(FEATURE_NAMES), set(FEATURE_NAMES) - seen
+    assert seen >= set(FEATURE_NAMES) - RARE, set(FEATURE_NAMES) - RARE - seen

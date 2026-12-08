@@ -11,7 +11,9 @@ from engine.rules import RuleSet
 from eval.league import (
     ANCHOR,
     ANCHOR_RATING,
+    CANDIDATE_TAG,
     POOL,
+    SPARRING,
     bradley_terry,
     elo_ratings,
     league_table,
@@ -142,3 +144,46 @@ def test_six_workers_by_default():
     import os
 
     assert DEFAULT_WORKERS == min(6, os.cpu_count() or 1) <= 6
+
+
+# ---- A candidate at every table (tuning the champion) ----------------------------------
+
+
+def test_the_sparring_partners_and_the_candidates_lineups():
+    assert SPARRING == (
+        "greedy",
+        "turtle",
+        "heuristic_m4",
+        "heuristic_aggressive",
+        "heuristic_turtle",
+        "heuristic_good_neighbour",
+        "heuristic_leader_basher",
+        "heuristic_opportunist",
+    )
+    table = lineups(SPARRING, candidate="heuristic")
+    assert len(table) == 56 and all(lineup[0] == "heuristic" and len(set(lineup)) == 6 for lineup in table)
+    seen = Counter(name for lineup in table for name in lineup[1:])
+    assert set(seen) == set(SPARRING) and set(seen.values()) == {35}
+
+
+def test_the_candidate_sits_in_the_rotations_seat_with_the_same_seeding():
+    for rotation in range(6):
+        names = seat_names(7, rotation, SPARRING, candidate="heuristic")
+        assert names[rotation] == "heuristic" and names.count("heuristic") == 1
+    league = make_league_players(7, 2, SPARRING, candidate="heuristic")
+    tournament = make_players("heuristic", "greedy", 7, 2)
+    assert league[2].rng.integers(1 << 30) == tournament[2].rng.integers(1 << 30)
+
+
+def test_a_candidate_that_is_also_a_sparring_partner_is_reported_apart():
+    s = run_league([0, 1], SPARRING, rules=SHORT, workers=1, resamples=20, candidate="heuristic_m4")
+    assert s["candidate"] == "heuristic_m4" and s["games"] == 12 and s["lineups"] == 56
+    played = {b["bot"]: b for b in s["bots"]}
+    me = played[CANDIDATE_TAG + "heuristic_m4"]
+    assert me["games"] == 12 and me["name"] == "HeuristicBot (M4 weights)"
+    assert all(g["seats"][g["rotation"]] == CANDIDATE_TAG + "heuristic_m4" for g in s["results"])
+    copy = played["heuristic_m4"]
+    assert copy["name"] == "HeuristicBot (M4 weights) (sparring)"
+    assert copy["games"] == sum(g["seats"].count("heuristic_m4") for g in s["results"])
+    assert sum(b["games"] for b in s["bots"]) == 6 * s["games"]
+    assert me["placement_score"] is not None and me["style"]["games"] == 12

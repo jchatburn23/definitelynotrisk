@@ -41,6 +41,13 @@ sits in:
   None before their first turn ends.
 - ``leader`` and ``leader_since``: the strongest player (bots/features.py,
   ``board_stats``) when the last turn ended, and the round they took the lead.
+- ``pile_known``: the traded cards known to be in the draw pile, in order.
+  Traded sets are public and go to the bottom of the pile; each card drawn
+  comes off the top. The pile's size is public too (the deck less every
+  hand), so once the unseen cards on top have all been drawn, the next card
+  drawn is the first of these, and it leaves the list (who drew it is
+  forgotten: that card is unseen again). bots/deck.py uses it for the odds
+  of the next card.
 
 Python only, so it can run in the browser.
 """
@@ -50,6 +57,7 @@ from __future__ import annotations
 from engine.actions import Attack, EndAttack, TradeCards
 from engine.map_classic import BORDERS, CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT
 
+from bots.deck import deck_size
 from bots.features import blitz_stats, board_stats
 
 #: Attacks fade by this much each round (a half-life of about 2 rounds).
@@ -103,6 +111,7 @@ class Memory:
         self.income: list[int | None] = [None] * n
         self.leader: int | None = None
         self.leader_since: int | None = None
+        self.pile_known: list[int] = []
         self.moves_seen = 0
         # This turn so far.
         self._started = False
@@ -127,8 +136,20 @@ class Memory:
             # The armies to place, plus the +2 bonus placed straight away.
             self._turn_income += after.armies_to_place - before.armies_to_place
             self._turn_income += int(after.armies.sum() - before.armies.sum())
+            self.pile_known.extend(int(c) for c in action.cards)  # to the bottom of the pile
         if after.turn != before.turn or (after.phase == "game_over" and before.phase != "game_over"):
+            self._drawn(before, after)
             self._end_turn(before, after)
+
+    def _drawn(self, before, after) -> None:
+        """A card drawn at the end of a turn (the hand grew as the turn
+        ended) comes off the top of the pile: one of the known cards if no
+        unseen card is left above them. Only hand sizes are read."""
+        p = before.current_player
+        if before.phase == "fortify" and len(after.hands[p]) > len(before.hands[p]) and self.pile_known:
+            pile = deck_size(before.rules) - sum(len(h) for h in before.hands)
+            if pile <= len(self.pile_known):
+                self.pile_known.pop(0)
 
     def _attack(self, before, action, after) -> None:
         a = before.current_player
@@ -227,5 +248,6 @@ class Memory:
             "income": list(self.income),
             "leader": self.leader,
             "leader_since": self.leader_since,
+            "pile_known": list(self.pile_known),
             "moves_seen": self.moves_seen,
         }

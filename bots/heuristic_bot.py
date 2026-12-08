@@ -57,6 +57,7 @@ from bots.features import (
     LEAVES_PREY,
     MY_KNOCKOUT_RISK,
     NUM_FEATURES,
+    SKIPPABLE,
     THIN_AFTER,
     Context,
     dense,
@@ -79,8 +80,12 @@ from engine.cards import MUST_TRADE_AT, card_name, valid_sets
 from engine.map_classic import NEIGHBOURS, NUM_TERRITORIES, TERRITORY_NAMES
 from engine.state import GameState
 
-#: The hand-set weights (M4), chosen by hand on tuning games (seeds 10000 and
-#: up, never the seeds results are reported on). Sensible play first: attack
+#: The hand-set weights from M4 (2026-12-08), DEFAULT until M5 step 1, chosen
+#: by hand on tuning games (seeds 10000 and up, never the seeds results are
+#: reported on). Frozen: the personalities (bots/personalities.py) are these
+#: with a few changes, and eval/tournament.py calls them ``heuristic_m4``.
+#: They give the M5 step 1 features (trade or wait, the knockout planner)
+#: weight 0, so they play exactly as before. Sensible play first: attack
 #: only for a reason (a card, a continent, breaking a bonus, a knockout that
 #: pays in cards) and where the territory won't just be taken back, stack
 #: armies on the front line, and guard continents it owns. Then mild
@@ -97,7 +102,7 @@ from engine.state import GameState
 #: (contain_leader), and don't leave weak players with cards for the leader
 #: to knock out (leaves_prey). continent_income stays 0: valuing big bonuses
 #: made TurtleBot win more.
-DEFAULT: dict[str, float] = {
+DEFAULT_M4: dict[str, float] = {
     # Decisions
     "attack": -1.6,
     "fortify": -0.05,
@@ -145,6 +150,45 @@ DEFAULT: dict[str, float] = {
     "join_in": 0.3,
     "bonus_truce": -1.5,
     "kingmaking": -0.5,
+}
+
+#: The champion's weights (M5 step 1, 2026-12-08): the one HeuristicBot
+#: meant to get the best placement score it can at any 6-player table
+#: (eval/scoring.py). The Turtle personality's weights (it beat DEFAULT_M4 at
+#: the sparring tables, +5.3 against +2.1 on the tuning seeds, and matched it
+#: against GreedyBots) plus the M5 step 1 features, set by hand on tuning
+#: seeds 10000 and up, never the seeds results are reported on:
+#:
+#: - Knockouts this turn (kill_*): strong, so it no longer ends its attacks
+#:   with a likely knockout on (missed kills fell from 7 a game to 0.1).
+#: - Trade or wait: it waits for a 10 when the odds are good and nothing
+#:   needs the armies now (about a quarter of its optional trades). Waiting
+#:   even more (-5 on wait_for_ten) gained nothing; not waiting at all
+#:   scored a little lower.
+#: - A lower bar for attacking (-1.6) won more against GreedyBots but cost a
+#:   lot at mixed tables, so attack stays at the Turtle's -1.8.
+#:
+#: Evolution takes over in M5.
+DEFAULT: dict[str, float] = {
+    **DEFAULT_M4,
+    # The Turtle personality's changes (bots/personalities.py)
+    "attack": -1.8,
+    "expected_losses": -8.0,
+    "thin_after": -1.5,
+    "stack": 2.0,
+    "defend_continent": 6.0,
+    "border_exposure": -0.8,
+    # Trade or wait
+    "trade": -0.5,
+    "wait_for_ten": -3.0,
+    "forced_next_turn": -0.4,
+    "trade_defends": 2.0,
+    "trade_knockout": 2.0,
+    # Knockouts this turn
+    "kill_chance": 2.0,
+    "kill_cards": 2.0,
+    "kill_armies": 1.5,
+    "kill_chain": 1.0,
 }
 
 #: The hand-set weights from M4 step 2 (2026-12-08), before the features
@@ -303,8 +347,9 @@ class _Scorer:
         self.w_thin, self.w_risk = w[THIN_AFTER], w[MY_KNOCKOUT_RISK]
         self.w_feeds, self.w_leaves = w[FEEDS_LEADER], w[LEAVES_PREY]
 
-    def attack(self, target: int, attackers: int) -> float:
-        """The score of a blitz on ``target`` with ``attackers`` troops."""
+    def attack(self, target: int, attackers: int, source: int | None = None) -> float:
+        """The score of a blitz on ``target`` with ``attackers`` troops (from
+        ``source``, which the knockout planner's ``kill_*`` terms need)."""
         uv = self._targets.get(target)
         if uv is None:
             U, V = self.ctx.target_terms(target)
@@ -312,7 +357,7 @@ class _Scorer:
             loss = self.w_losses + self.w_feeds * self.ctx.feeds(self.ctx.owners[target])
             uv = self._targets[target] = (_dot(self.w, U), _dot(self.w, V), loss)
         win, losses, kills, thin, risk, leaves = self.ctx.attack_extras(target, attackers)
-        return (
+        score = (
             uv[0]
             + win * (uv[1] + self.w_thin * thin)
             + uv[2] * losses
@@ -320,6 +365,11 @@ class _Scorer:
             + self.w_risk * risk
             + self.w_leaves * leaves
         )
+        if source is not None and self.ctx.kill_on:
+            kill = self.ctx.kill_terms(source, target, attackers)
+            if kill:
+                score += _dot(self.w, kill)
+        return score
 
     def offence(self, t: int, armies: int) -> tuple[float, int | None]:
         """``(score, target)`` of the best attack ``t`` could make holding
@@ -332,7 +382,7 @@ class _Scorer:
                 owners, me = self.ctx.owners, self.ctx.me
                 for n in NEIGHBOURS[t]:
                     if owners[n] != me:
-                        score = self.attack(n, armies - 1)
+                        score = self.attack(n, armies - 1, t)
                         if score > best:
                             best, target = score, n
             got = self._offence[key] = (best, target)
@@ -341,7 +391,7 @@ class _Scorer:
     def offence_vector(self, t: int, armies: int) -> list:
         """The features of that best attack (all 0 if there's none)."""
         _, target = self.offence(t, armies)
-        return _nothing() if target is None else dense(self.ctx.attack_terms(target, armies - 1))
+        return _nothing() if target is None else dense(self.ctx.attack_terms(target, armies - 1, t))
 
     def _ranked(self) -> list[tuple[float, int]]:
         """``(score, territory)`` of the best attack from each of my
@@ -414,6 +464,8 @@ class HeuristicBot:
         self.name = name
         self.weights = check_weights(weights)
         self.w = [self.weights[name] for name in FEATURE_NAMES]
+        # Costly features it gives no weight aren't worked out at all.
+        self.skip = frozenset(i for i in SKIPPABLE if self.w[i] == 0)
         self.rng = rng
         self.memory: Memory | None = None
         self._plan: tuple[int, int] | None = None  # (turn, territory) for the second half of a split
@@ -447,7 +499,7 @@ class HeuristicBot:
         feature vector (``score`` is the weights · that vector) and ``plan``
         is the territory a split placement puts its other half on, or None."""
         phase = state.phase
-        ctx = Context(state, state.current_player, self.memory, next_turn=phase == "fortify")
+        ctx = Context(state, state.current_player, self.memory, next_turn=phase == "fortify", skip=self.skip)
         scorer = _Scorer(self.w, ctx)
         if phase == "attack":
             return self._attacks(ctx, scorer)
@@ -531,9 +583,9 @@ class HeuristicBot:
                     if owners[n] != me:
                         options.append(
                             (
-                                scorer.attack(n, spare),
+                                scorer.attack(n, spare, s),
                                 Attack(s, n, blitz=True, commit=spare),
-                                lambda n=n, spare=spare: dense(ctx.attack_terms(n, spare)),
+                                lambda n=n, spare=spare, s=s: dense(ctx.attack_terms(n, spare, s)),
                                 None,
                             )
                         )

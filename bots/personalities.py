@@ -1,25 +1,32 @@
 """Personality bots: HeuristicBots with hand-set weights that play in
 recognisable styles (CLAUDE.md section 6, stage 0).
 
-Each personality is ``DEFAULT`` (bots/heuristic_bot.py) with a few weights
-changed, a change that can be said in one line (``about``). They make the
-tables bots train and are tested at varied, so that social play matters:
-an aggressive player, a turtle, a good neighbour who plays tit-for-tat, a
-leader-basher and an opportunist who hunts weak players holding cards.
+Each personality is the M4 weights, ``DEFAULT_M4`` (bots/heuristic_bot.py),
+with a few weights changed, a change that can be said in one line
+(``about``): an aggressive player, a turtle, a good neighbour who plays
+tit-for-tat, a leader-basher and an opportunist who hunts weak players
+holding cards.
+
+**Sparring partners only** (decided 2026-12-08, M5 step 1). The AI is one
+bot, the champion (``DEFAULT``), tuned for the best placement score at any
+table. The personalities stay as they were at the end of M4, frozen, to
+make the tables it trains and is tested at varied: a good-neighbour style
+only works when the table cooperates, so the champion must also hold up
+against aggressive and turtling players. They aren't developed further.
 
 The weights ship as JSON in ``models/personalities/<name>.json`` (the web
 page loads them from there too), and the bots read them from those files.
-``personality_weights(name)`` is what each file must hold: ``DEFAULT`` with
-the personality's ``changes``; tests/test_personalities.py checks they
-agree. After changing a personality or ``DEFAULT``, rewrite the files from
-the project folder with:
+``personality_weights(name)`` is what each file must hold: ``DEFAULT_M4``
+with the personality's ``changes``; tests/test_personalities.py checks they
+agree. If the list of features changes, rewrite the files from the project
+folder with:
 
     python -m bots.personalities
 
 The changes were chosen on tuning games (seeds 10000 and up), never on the
 seeds results are reported on: each personality had to show its style
-clearly in eval/style.py's numbers against five ``DEFAULT`` bots, without
-throwing its games away. Python and numpy only, so it runs in the browser.
+clearly in eval/style.py's numbers against five M4 ``DEFAULT`` bots,
+without throwing its games away. Python and numpy only, so it runs in the browser.
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from bots.heuristic_bot import DEFAULT, HeuristicBot, check_weights, load_weights, save_weights
+from bots.heuristic_bot import DEFAULT_M4, HeuristicBot, check_weights, load_weights, save_weights
 
 #: Where the weights files live: models/personalities/ next to bots/, on
 #: the Mac and in the browser alike (scripts/build_web.py copies them).
@@ -39,7 +46,7 @@ FOLDER = Path(__file__).resolve().parent.parent / "models" / "personalities"
 
 class Personality(NamedTuple):
     """A personality: its label (as the page shows it), what it does in one
-    line, and the weights it changes from ``DEFAULT``."""
+    line, and the weights it changes from ``DEFAULT_M4``."""
 
     label: str
     about: str
@@ -105,8 +112,8 @@ PERSONALITIES: dict[str, Personality] = {
 
 
 def personality_weights(name: str) -> dict[str, float]:
-    """``DEFAULT`` with personality ``name``'s changes: what its file holds."""
-    return check_weights({**DEFAULT, **_personality(name).changes})
+    """``DEFAULT_M4`` with personality ``name``'s changes: what its file holds."""
+    return check_weights({**DEFAULT_M4, **_personality(name).changes})
 
 
 def weights_path(name: str) -> Path:
@@ -136,7 +143,7 @@ def write_files(folder: Path = FOLDER) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for name, p in PERSONALITIES.items():
-        changed = {k: {"default": DEFAULT.get(k, 0.0), "here": float(v)} for k, v in p.changes.items()}
+        changed = {k: {"default": DEFAULT_M4.get(k, 0.0), "here": float(v)} for k, v in p.changes.items()}
         path = folder / f"{name}.json"
         save_weights(personality_weights(name), path, name, label=p.label, about=p.about, changed_from_default=changed)
         written.append(path)

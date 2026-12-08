@@ -142,3 +142,31 @@ def test_the_summary_adds_up():
 def test_unknown_bots_are_refused():
     with pytest.raises(ValueError, match="unknown bot"):
         run_tournament("clever", "random", seeds=[0], workers=1)
+
+
+# ---- Weights files and the placement score -------------------------------------------------
+
+
+def test_a_weights_file_plays_exactly_like_the_bot_with_those_weights(tmp_path):
+    from bots.heuristic_bot import DEFAULT_M4, save_weights
+
+    path = tmp_path / "m4_copy.json"
+    save_weights(DEFAULT_M4, path, "m4_copy")
+    rules = RuleSet(max_rounds=15)
+    named = run_tournament("heuristic_m4", "greedy", seeds=[3], rules=rules, workers=1)
+    from_file = run_tournament(f"weights:{path}", "greedy", seeds=[3], rules=rules, workers=1)
+    assert [g["position"] for g in from_file["results"]] == [g["position"] for g in named["results"]]
+    assert from_file["matchup"] == "HeuristicBot (m4_copy) v 5 GreedyBots"
+    with pytest.raises((ValueError, OSError)):
+        run_tournament(f"weights:{tmp_path / 'missing.json'}", "greedy", seeds=[0], workers=1)
+
+
+def test_the_summary_leads_with_the_placement_score():
+    from eval.scoring import placement_score
+
+    s = run_tournament("greedy", "random", seeds=[4], workers=1)
+    mean, low, high = placement_score([g["position"] for g in s["results"]])
+    assert s["placement_score"] == mean and s["placement_score_ci95"] == [low, high]
+    from eval.tournament import report
+
+    assert "Placement score" in report(s).splitlines()[1]

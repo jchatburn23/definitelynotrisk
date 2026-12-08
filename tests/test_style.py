@@ -7,7 +7,7 @@ from positions import T, board, watched_step
 
 from bots.memory import TRUCE_TURNS
 from bots.odds import win_chance
-from engine.actions import Attack, EndAttack, MoveIn, Place, SkipFortify
+from engine.actions import Attack, EndAttack, MoveIn, Place, SkipFortify, SkipTrade, TradeCards
 from engine.rules import RuleSet
 from eval.style import COUNTS, StyleStats, style_summary, style_table
 from eval.tournament import run_tournament
@@ -185,3 +185,22 @@ def test_the_tournament_keeps_the_candidates_style_in_every_game():
     assert s["style"]["games"] == 6
     assert s["style"]["totals"]["attacks"] == sum(g["style"]["attacks"] for g in s["results"])
     assert sum(g["style"]["turns"] for g in s["results"]) > 0
+
+
+def test_optional_trades_waits_and_trades_paying_10():
+    rng = np.random.default_rng(0)
+    state = board({"peru": 3}, phase="trade", armies_to_place=3)
+    style = StyleStats(6)
+    # 4 cards, a set of three cavalry: optional. Waiting counts.
+    state.hands = ((0, 1, 4, 7),) + ((),) * 5
+    watched_step(state, SkipTrade(), rng, style)
+    # 3 cards, one of each: optional, traded, pays 10.
+    state.hands = ((0, 1, 2),) + ((),) * 5
+    watched_step(state, TradeCards((0, 1, 2)), rng, style)
+    # 5 cards: forced, so not optional; three cavalry pays 6.
+    state.hands = ((0, 3, 1, 4, 7),) + ((),) * 5
+    watched_step(state, TradeCards((1, 4, 7)), rng, style)
+    c = style.result()[0]
+    assert (c["optional_trades"], c["waited"], c["trades"], c["trades_paying_10"]) == (2, 1, 2, 1)
+    s = style_summary([{"style": c, "position": 1, "rounds": 1, "draw": False}])
+    assert s["waited_share"] == 0.5 and s["trades_paying_10_share"] == 0.5 and s["missed_kills_per_game"] == 0

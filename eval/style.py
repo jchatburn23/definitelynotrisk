@@ -32,6 +32,14 @@ watchers=[style])``) and counts, for every seat:
 - **Rounds holding a continent:** its turns that began with it owning at
   least one whole continent, so turns a bonus was paid.
 - **Knockouts:** players it knocked out.
+- **Trading or waiting** (M5 step 1): its *optional* trades (a trade phase
+  in which it held a set and fewer than 5 cards, so it could skip) and how
+  many it skipped (waited); all its trades, and how many paid 10 (one of
+  each, with fixed cards).
+- **Missed kills** (M5 step 1): times it ended its attacks while the
+  knockout planner (bots/knockout.py) gave it at least a ``KILL_ON`` (90%)
+  chance of knocking out a player holding cards this turn; and of those,
+  how many with a victim holding 3 or more.
 
 ``style_summary`` adds a bot's numbers up over many games, with its average
 finishing position, rounds a game and draws; ``style_table`` prints them.
@@ -62,13 +70,19 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.features import board_stats  # noqa: E402
+from bots.knockout import Planner  # noqa: E402
 from bots.memory import TRUCE_TURNS, Memory  # noqa: E402
 from bots.odds import win_chance  # noqa: E402
-from engine.actions import Attack  # noqa: E402
+from engine.actions import Attack, EndAttack, SkipTrade, TradeCards  # noqa: E402
+from engine.cards import MUST_TRADE_AT, ONE_OF_EACH_VALUE, fixed_value  # noqa: E402
+from engine.game import is_knockout_trade  # noqa: E402
 from engine.map_classic import CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT  # noqa: E402
 from eval.table_stats import RUNAWAY  # noqa: E402
 
 _CONTINENT_OF = TERRITORY_CONTINENT.tolist()
+
+#: Ending attacks while a knockout at least this likely was on is a missed kill.
+KILL_ON = 0.9
 
 #: What StyleStats counts for each seat in one game.
 COUNTS = (
@@ -89,6 +103,12 @@ COUNTS = (
     "bonus_breaks",
     "continent_turns",
     "knockouts",
+    "optional_trades",
+    "waited",
+    "trades",
+    "trades_paying_10",
+    "missed_kills",
+    "missed_kills_3_cards",
 )
 
 
@@ -113,8 +133,13 @@ class StyleStats:
         if not self._started:
             self._started = True
             self._turn_starts(before)
-        if type(action) is Attack:
+        kind = type(action)
+        if kind is Attack:
             self._attack(before, action, after)
+        elif kind is EndAttack:
+            self._end_attack(before)
+        elif before.phase == "trade":
+            self._trade(before, action)
         self.memory.observe(before, action, after)
         if after.turn != before.turn or (after.phase == "game_over" and before.phase != "game_over"):
             self._turn_ends()
@@ -181,6 +206,37 @@ class StyleStats:
             if not (after.owners == b).any():
                 c["knockouts"] += 1
 
+    def _trade(self, before, action) -> None:
+        c = self.counts[before.current_player]
+        if len(before.hands[before.current_player]) < MUST_TRADE_AT and not is_knockout_trade(before):
+            c["optional_trades"] += 1
+            c["waited"] += type(action) is SkipTrade
+        if type(action) is TradeCards:
+            c["trades"] += 1
+            c["trades_paying_10"] += fixed_value(action.cards) == ONE_OF_EACH_VALUE
+
+    def _end_attack(self, before) -> None:
+        """A missed kill: a knockout of a player holding cards was on at
+        ``KILL_ON`` or better. Card counts only, never the cards."""
+        p = before.current_player
+        planner = None
+        missed = 0
+        for d in range(self.num_players):
+            cards = len(before.hands[d])
+            if d == p or not cards:
+                continue
+            if planner is None:
+                planner = Planner(before.owners.tolist(), before.armies.tolist(), p, before.rules.dice_mode)
+                victims = set(planner.victims())
+            if d in victims:
+                plan = planner.best(d)
+                if plan is not None and plan.chance >= KILL_ON:
+                    missed = max(missed, 2 if cards >= 3 else 1)
+        if missed:
+            c = self.counts[p]
+            c["missed_kills"] += 1
+            c["missed_kills_3_cards"] += missed == 2
+
     def result(self) -> list[dict]:
         """``COUNTS`` for every seat, as plain numbers."""
         return [{k: (float(v) if k.endswith("chance") else int(v)) for k, v in c.items()} for c in self.counts]
@@ -199,7 +255,7 @@ def style_summary(games: list[dict]) -> dict | None:
     if not games:
         return None
     n = len(games)
-    t = {k: sum(g["style"][k] for g in games) for k in COUNTS}
+    t = {k: sum(g["style"].get(k, 0) for g in games) for k in COUNTS}  # older runs lack the newer counts
     draws = sum(bool(g["draw"]) for g in games)
     return {
         "games": n,
@@ -215,6 +271,11 @@ def style_summary(games: list[dict]) -> dict | None:
         "bonus_breaks_per_game": t["bonus_breaks"] / n,
         "continent_rounds_per_game": t["continent_turns"] / n,
         "knockouts_per_game": t["knockouts"] / n,
+        "waited_share": _ratio(t["waited"], t["optional_trades"]),
+        "trades_paying_10_share": _ratio(t["trades_paying_10"], t["trades"]),
+        "trades_per_game": t["trades"] / n,
+        "missed_kills_per_game": t["missed_kills"] / n,
+        "missed_kills_3_cards_per_game": t["missed_kills_3_cards"] / n,
         "average_position": float(np.mean([g["position"] for g in games])),
         "rounds_per_game": float(np.mean([g["rounds"] for g in games])),
         "draws": draws,
@@ -234,6 +295,9 @@ COLUMNS = (
     ("Bonus breaks", "bonus_breaks_per_game", "{:.1f}"),
     ("Rounds holding", "continent_rounds_per_game", "{:.1f}"),
     ("Knockouts", "knockouts_per_game", "{:.2f}"),
+    ("Missed kills", "missed_kills_per_game", "{:.2f}"),
+    ("Optional trades waited", "waited_share", "{:.0%}"),
+    ("Trades paying 10", "trades_paying_10_share", "{:.0%}"),
     ("Position", "average_position", "{:.2f}"),
     ("Rounds", "rounds_per_game", "{:.1f}"),
     ("Draws", "draw_rate", "{:.1%}"),

@@ -1,8 +1,10 @@
 # Strategy game AI (working title)
 
 A Risk-style world-conquest strategy game on the classic 42-territory map that
-you can play in your browser, and an AI that teaches itself to play it. The AI
-starts with an evolutionary algorithm and moves on to neural-network self-play.
+you can play in your browser, and an AI that teaches itself to play it: one
+"champion" bot that aims for the best finishing place it can at any 6-player
+table. Its weights are tuned by hand for now, then by an evolutionary
+algorithm, and later perhaps by neural-network self-play.
 People who play against it always know it's an AI.
 
 This is a non-commercial portfolio project, written mostly by vibe coding with
@@ -15,7 +17,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 984 tests.
+players (6-player free-for-all by default) in `engine/`. There are 1,030 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -32,6 +34,13 @@ personalities built on it, plus a tournament script, style numbers for each
 bot and a league of mixed tables with ratings (results below). The page can
 play any of them, or all five personalities at once.
 
+M5, evolving the AI, has started. The AI is now one **champion**, a
+HeuristicBot judged by its **placement score** (points by finishing place)
+at the sparring tables and against GreedyBots. Step 1 taught it when to
+trade cards and when to wait, and to plan knockouts. Retuned by hand, it
+scores +5.58 at the sparring tables, against +2.04 for the M4 weights
+(below).
+
 ## Running it
 
 You need [conda](https://conda-forge.org/download/). From this folder:
@@ -46,14 +55,26 @@ python eval/tournament.py --candidate heuristic --field greedy --seeds 1000
 python eval/tournament.py --candidate turtle --field heuristic --seeds 1000
 python eval/style.py --field heuristic --seeds 150    # DEFAULT and each personality v 5 DEFAULT: the style table
 python eval/league.py --seeds 504                     # mixed tables: all 84 lineups of 9 bots, 6 times, with ratings
+python eval/league.py --candidate heuristic --seeds 168   # the champion at every sparring table: 56 lineups, 6 times
+python eval/scoring.py runs/*.json                    # placement scores of saved runs, without replaying them
 ```
+
+Every report leads with the **placement score**: points by finishing place,
+1st +12, 2nd +4, 3rd +1, 4th −2, 5th −5, 6th −10 (`PLACEMENT_POINTS` in
+`eval/scoring.py`). The points add up to 0, so chance scores 0; it rewards
+winning most and punishes going out early. Next to it come the win rate and
+the average finishing position, all with 95% confidence intervals.
+`eval/tournament.py` and `eval/league.py` also take `weights:<file>` as a bot
+name, a HeuristicBot playing the weights in that JSON file.
 
 Batches of games use 6 worker processes unless you add `--workers N`.
 Besides wins, every tournament reports what happened at the table
 (`eval/table_stats.py`): continent bonuses broken per game and per 10
 rounds, how many turns a continent hold paid its bonus, and the share of
 attacks made while a runaway leader was ahead that went at the leader. It
-also gives the candidate's style numbers (`eval/style.py`, below).
+also gives the candidate's style numbers (`eval/style.py`, below), including
+how often it waited to trade, how many of its trades paid 10, and its
+missed kills.
 
 To play in your browser, start the local server:
 
@@ -166,8 +187,9 @@ GreedyBots or HeuristicBots, your seat still played by a random bot clicking
 the page; Python plays the same table (`scripts/seed_result.py --bots`).
 Deal 0 matched for both on 2026-12-08: against GreedyBots, player 4 wins after
 14 rounds and 607 moves (finishing order 4, 5, 2, 1, 0, 3); against
-HeuristicBots, player 3 wins after 62 rounds and 2,714 moves (3, 4, 2, 5, 1,
-0), each with the same game log and SHA-256 on both sides. Every run also
+HeuristicBots (the champion since M5 step 1), player 2 wins after 53 rounds
+and 1,385 moves (2, 4, 1, 5, 3, 0), each with the same game log and SHA-256
+on both sides. Every run also
 opens the page normally, as a visitor would, once for each kind of bot, and
 checks that the bots play up to your first turn with no error and with the
 same moves as in Python.
@@ -181,13 +203,19 @@ digit can differ between computers, so without this a sure win could be 1.0
 on one machine and 0.9999999999999999 on another, and a bot choosing between
 two sure wins would pick differently. (The tables the dice are drawn from
 aren't rounded.) `tests/test_reproducible.py` holds fingerprints (SHA-256 of
-the finishing order, rounds and moves) of 14 games made on the Mac: GreedyBot
-mirrors, HeuristicBot against GreedyBots and HeuristicBot mirrors. They must
-come out the same on any computer.
+the finishing order, rounds and moves) of 36 games made on the Mac: GreedyBot
+mirrors, and HeuristicBot with each of its weight sets so far (M4 step 2, the
+end of M4 and the champion) against GreedyBots and in mirrors, plus TurtleBot
+against them. They must come out the same on any computer.
 
 ## Bots and results
 
-Four kinds of bot so far, all in `bots/`, plus five personalities:
+Four kinds of bot so far, all in `bots/`, plus five personalities. One of
+them is **the AI, the champion**: a `HeuristicBot` with the weights
+`DEFAULT`, which aims for the best placement score at any table. The others
+are its sparring partners and test tables, frozen as they were at the end of
+M4: a good-neighbour style only works when the table plays along, so the
+champion has to hold up against aggressive and turtling players too.
 
 - **`RandomBot`** picks a random legal move.
 - **`GreedyBot`** follows a few fixed rules. It trades whenever it can,
@@ -211,7 +239,7 @@ Four kinds of bot so far, all in `bots/`, plus five personalities:
 - **`HeuristicBot`** weighs up each move. At every decision it lists a few
   candidates (each set to trade; all its armies on one front-line territory,
   or split between the best two; a blitz for each attack it could make; and
-  so on), scores each as a weighted sum of 41 named features, and plays the
+  so on), scores each as a weighted sum of 49 named features, and plays the
   best. The features, in `bots/features.py`, cover the board (continent
   progress, the exact Balanced Blitz win chance and expected losses, how
   exposed its borders are, what a trade pays), threats and the leader (how
@@ -225,8 +253,10 @@ Four kinds of bot so far, all in `bots/`, plus five personalities:
   bonuses (and when), and how many turns each player has left another's
   bonus alone while able to break it. The memory uses only what anyone at the table can see, so never
   another player's cards. `explain()` says which features decided its last
-  big move. Its weights are a JSON file of named numbers. `DEFAULT`, the
-  hand-set weights, stacks its armies, attacks with good odds for a reason
+  big move. Since M5 step 1 it also decides when to trade cards and when to
+  wait for a better set, and plans knockouts (below). Its weights are a JSON
+  file of named numbers. The M4 weights (`DEFAULT_M4`, hand-set) stack its
+  armies, attacks with good odds for a reason
   (a card, a continent, a knockout that pays in cards), leaves quiet
   neighbours alone, hits back mildly and prefers attacking a runaway
   leader. Since my own game against it (below) it also leaves alone the
@@ -234,14 +264,17 @@ Four kinds of bot so far, all in `bots/`, plus five personalities:
   before breaking the bonus of someone who can hit back, avoids fighting
   other players while one runs away with the game, builds up next to the
   leader's biggest stack and doesn't leave weak players holding cards for
-  the leader to knock out. The weights were chosen on other seeds (10000
-  and up) than the ones reported below.
+  the leader to knock out. The champion's weights, `DEFAULT`, start from
+  the Turtle personality's (below), which did best at the sparring tables.
+  All weights were chosen on other seeds (10000 and up) than the ones
+  reported below.
 - **Five personalities** (`bots/personalities.py`) are HeuristicBots that
-  play in recognisable styles, so the tables bots train and are tested at
-  are varied. Each is `DEFAULT` with a few weights changed, a change you can
-  say in one line, and ships as a JSON file in `models/personalities/`:
+  play in recognisable styles, so the tables the champion trains and is
+  tested at are varied. Each is the M4 weights, `DEFAULT_M4`, with a few
+  weights changed, a change you can say in one line, and ships as a JSON
+  file in `models/personalities/`:
 
-  | Personality | In one line | Weights changed from `DEFAULT` |
+  | Personality | In one line | Weights changed from `DEFAULT_M4` |
   |---|---|---|
   | Aggressive | Attacks a lot: a lower bar for attacking, and less worry about losses and thin borders. | `attack` −1.6 → −1.1, `expected_losses` −4 → −3, `thin_after` −1 → −0.5 |
   | Turtle | Stacks and guards its continents, and attacks only at great odds. | `attack` −1.6 → −1.8, `expected_losses` −4 → −8, `thin_after` −1 → −1.5, `stack` 1 → 2, `defend_continent` 3 → 6, `border_exposure` −0.3 → −0.8 |
@@ -259,18 +292,25 @@ knockout; the GreedyBot rows were run again the same day once bot decisions
 became the same on every computer (above), and the HeuristicBot and
 TurtleBot rows after M4 step 3 retuned HeuristicBot's weights (below):
 
-| One bot v five | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
-|---|---|---|---|---|---|
-| RandomBot v 5 RandomBots | 1,000 | 16.7% (15.7% to 17.6%) | 75 (1.2%) | 3.48 (3.44 to 3.53) | 97.4 |
-| GreedyBot v 5 RandomBots | 5,544 | **92.4%** (91.7% to 93.0%) | 3 (0.1%) | **1.23** (1.21 to 1.25) | 20.0 |
-| GreedyBot v 5 GreedyBots | 1,011 | 16.9% (15.9% to 17.8%) | 0 | 3.52 (3.48 to 3.56) | 17.8 |
-| RandomBot v 5 GreedyBots | 0 | **0%** (0% to 0.06%) | 0 | **5.29** (5.26 to 5.32) | 16.7 |
-| HeuristicBot v 5 RandomBots | 5,995 | **99.9%** (99.8% to 100.0%) | 0 | **1.00** (1.00 to 1.01) | 11.0 |
-| HeuristicBot v 5 GreedyBots | 3,341 | **55.7%** (54.4% to 56.9%) | 0 | **2.29** (2.24 to 2.33) | 20.3 |
-| HeuristicBot v 5 HeuristicBots | 980 | 16.3% (15.4% to 17.3%) | 41 (0.7%) | 3.47 (3.42 to 3.51) | 53.0 |
-| TurtleBot v 5 RandomBots | 5,378 | **89.6%** (88.8% to 90.4%) | 1 (0.0%) | **1.16** (1.15 to 1.17) | 32.3 |
-| TurtleBot v 5 GreedyBots | 478 | **8.0%** (7.3% to 8.7%) | 43 (0.7%) | 3.36 (3.32 to 3.40) | 23.5 |
-| TurtleBot v 5 HeuristicBots | 545 | **9.1%** (8.4% to 9.8%) | 197 (3.3%) | **3.71** (3.66 to 3.75) | 55.3 |
+| One bot v five | Placement score (95% CI) | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
+|---|---|---|---|---|---|---|
+| RandomBot v 5 RandomBots | +0.06 (−0.11 to +0.24) | 1,000 | 16.7% (15.7% to 17.6%) | 75 (1.2%) | 3.48 (3.44 to 3.53) | 97.4 |
+| GreedyBot v 5 RandomBots | **+10.91** (+10.81 to +11.01) | 5,544 | **92.4%** (91.7% to 93.0%) | 3 (0.1%) | **1.23** (1.21 to 1.25) | 20.0 |
+| GreedyBot v 5 GreedyBots | −0.06 (−0.24 to +0.12) | 1,011 | 16.9% (15.9% to 17.8%) | 0 | 3.52 (3.48 to 3.56) | 17.8 |
+| RandomBot v 5 GreedyBots | **−7.16** (−7.28 to −7.05) | 0 | **0%** (0% to 0.06%) | 0 | **5.29** (5.26 to 5.32) | 16.7 |
+| HeuristicBot (M4) v 5 RandomBots | **+11.98** (+11.97 to +12.00) | 5,995 | **99.9%** (99.8% to 100.0%) | 0 | **1.00** (1.00 to 1.01) | 11.0 |
+| HeuristicBot (M4) v 5 GreedyBots | **+5.80** (+5.61 to +5.99) | 3,341 | **55.7%** (54.4% to 56.9%) | 0 | **2.29** (2.24 to 2.33) | 20.3 |
+| HeuristicBot (M4) v 5 HeuristicBots (M4) | +0.10 (−0.07 to +0.28) | 980 | 16.3% (15.4% to 17.3%) | 41 (0.7%) | 3.47 (3.42 to 3.51) | 53.0 |
+| TurtleBot v 5 RandomBots | **+10.99** (+10.92 to +11.07) | 5,378 | **89.6%** (88.8% to 90.4%) | 1 (0.0%) | **1.16** (1.15 to 1.17) | 32.3 |
+| TurtleBot v 5 GreedyBots | +0.16 (+0.02 to +0.30) | 478 | **8.0%** (7.3% to 8.7%) | 43 (0.7%) | 3.36 (3.32 to 3.40) | 23.5 |
+| TurtleBot v 5 HeuristicBots (M4) | **−1.18** (−1.35 to −1.01) | 545 | **9.1%** (8.4% to 9.8%) | 197 (3.3%) | **3.71** (3.66 to 3.75) | 55.3 |
+
+HeuristicBot (M4) is HeuristicBot with the weights it had at the end of M4
+(`DEFAULT_M4`, `heuristic_m4` in the tournament script), before it became
+the champion (below). The placement scores were worked out afterwards from
+the saved runs (`eval/scoring.py`), so they come from exactly these games.
+TurtleBot against GreedyBots shows why the score helps: it seldom wins
+(8%) but often survives, so it scores a little above chance.
 
 The RandomBot and GreedyBot mirrors land on chance, as they should with six
 identical bots; on 2,000 other seeds (12,000 games) the GreedyBot mirror gives
@@ -291,7 +331,7 @@ against GreedyBots 58.3%. The HeuristicBot mirror and HeuristicBot against
 RandomBots changed in only 2 and 1 of their 6,000 games, with the same
 results.
 
-HeuristicBot, with its hand-set `DEFAULT` weights, wins 56% of its games
+HeuristicBot, with its hand-set M4 weights, wins 56% of its games
 against five GreedyBots, more than three times chance, and its average
 finishing position is 2.3. It wins from every place in the turn order, from
 62% when it moves first to 48% when it moves last. Against random play it
@@ -376,7 +416,8 @@ What changed:
 ### Personalities, style numbers and a league (M4 step 4)
 
 The five personalities (above) are there to make tables varied, so that
-playing socially matters. Two new tools measure them:
+playing socially matters. Since M5 step 1 they are the champion's sparring
+partners, frozen as they are. Two new tools measure them:
 
 - **Style numbers** (`eval/style.py`) say how a bot plays, not just whether
   it wins: attacks per turn (each territory attacked counts once a turn),
@@ -398,6 +439,11 @@ playing socially matters. Two new tools measure them:
   Bradley-Terry model on the Elo scale, DEFAULT fixed at 1500, so a bot 100
   points higher finishes above DEFAULT 64% of the time). Its 95% intervals
   come from resampling the seeds.
+
+In this section DEFAULT means the weights HeuristicBot had at the end of M4,
+now `DEFAULT_M4` (the champion's are below): to rerun these tables, use
+`heuristic_m4` where a command says `heuristic`. The placement scores were
+worked out later from the saved runs.
 
 The personalities' weights were chosen on tuning seeds 10000 to 10079
 (about 22 minutes of games); everything below uses other seeds, from 0.
@@ -423,14 +469,14 @@ bot knocked out early has fewer of everything.
 499 against GreedyBots, 3,000 games each; seeds 0 to 149 against DEFAULT,
 900 games each):
 
-| Bot | v 5 GreedyBots: win rate (95% CI) | Position | Draws | v 5 DEFAULT: win rate (95% CI) | Position | Draws |
-|---|---|---|---|---|---|---|
-| DEFAULT | 56.1% (54.4% to 57.9%) | 2.27 | 0 | 14.2% (12.1% to 16.7%) | 3.45 | 5 (0.6%) |
-| Aggressive | 39.4% (37.7% to 41.2%) | 2.94 | 0 | **0.7%** (0.3% to 1.4%) | 5.38 | 4 (0.4%) |
-| Turtle | 47.1% (45.4% to 48.9%) | 2.38 | 22 (0.7%) | **45.6%** (42.3% to 48.8%) | **2.20** | 24 (2.7%) |
-| Good neighbour | 42.3% (40.6% to 44.1%) | 2.76 | 9 (0.3%) | 8.8% (7.1% to 10.8%) | 4.13 | 19 (2.1%) |
-| Leader-basher | 48.7% (46.9% to 50.5%) | 2.67 | 1 (0.0%) | 5.6% (4.2% to 7.2%) | 4.45 | 2 (0.2%) |
-| Opportunist | 53.3% (51.5% to 55.0%) | 2.30 | 0 | 16.3% (14.1% to 18.9%) | 3.39 | 6 (0.7%) |
+| Bot | v 5 GreedyBots: placement score (95% CI) | Win rate (95% CI) | Position | Draws | v 5 DEFAULT: placement score (95% CI) | Win rate (95% CI) | Position | Draws |
+|---|---|---|---|---|---|---|---|---|
+| DEFAULT | +5.88 (+5.61 to +6.15) | 56.1% (54.4% to 57.9%) | 2.27 | 0 | +0.06 (−0.37 to +0.49) | 14.2% (12.1% to 16.7%) | 3.45 | 5 (0.6%) |
+| Aggressive | +2.86 (+2.56 to +3.16) | 39.4% (37.7% to 41.2%) | 2.94 | 0 | **−7.37** (−7.63 to −7.11) | **0.7%** (0.3% to 1.4%) | 5.38 | 4 (0.4%) |
+| Turtle | +5.16 (+4.91 to +5.42) | 47.1% (45.4% to 48.9%) | 2.38 | 22 (0.7%) | **+5.60** (+5.15 to +6.05) | **45.6%** (42.3% to 48.8%) | **2.20** | 24 (2.7%) |
+| Good neighbour | +3.62 (+3.33 to +3.90) | 42.3% (40.6% to 44.1%) | 2.76 | 9 (0.3%) | −2.53 (−2.96 to −2.10) | 8.8% (7.1% to 10.8%) | 4.13 | 19 (2.1%) |
+| Leader-basher | +4.23 (+3.94 to +4.53) | 48.7% (46.9% to 50.5%) | 2.67 | 1 (0.0%) | −3.64 (−4.01 to −3.27) | 5.6% (4.2% to 7.2%) | 4.45 | 2 (0.2%) |
+| Opportunist | +5.65 (+5.38 to +5.91) | 53.3% (51.5% to 55.0%) | 2.30 | 0 | +0.34 (−0.10 to +0.79) | 16.3% (14.1% to 18.9%) | 3.39 | 6 (0.7%) |
 
 Chance is 16.7% and position 3.5. The DEFAULT mirror's 14.2% is a little
 under chance on these 900 games; on 6,000 games (above) it's 16.3%.
@@ -438,17 +484,17 @@ under chance on these 900 games; on 6,000 games (above) it's 16.3%.
 **The league** (seeds 0 to 503: all 84 lineups six times, 3,024 games, each
 bot at 2,016 of them; 213 draws, 47.6 rounds a game):
 
-| Bot | Games | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rating (95% CI) |
-|---|---|---|---|---|---|---|
-| Turtle (personality) | 2,016 | 807 | **40.0%** (37.9% to 42.2%) | 178 | **2.15** (2.09 to 2.21) | **1604** (1588 to 1621) |
-| TurtleBot | 2,016 | 328 | 16.3% (14.7% to 17.9%) | 195 | 2.48 (2.43 to 2.54) | 1547 (1531 to 1563) |
-| Opportunist | 2,016 | 486 | 24.1% (22.3% to 26.0%) | 121 | 2.71 (2.65 to 2.77) | 1510 (1492 to 1526) |
-| DEFAULT | 2,016 | 537 | 26.6% (24.8% to 28.6%) | 129 | 2.77 (2.71 to 2.84) | 1500 (fixed) |
-| Good neighbour | 2,016 | 259 | 12.8% (11.5% to 14.4%) | 123 | 3.32 (3.26 to 3.39) | 1414 (1400 to 1430) |
-| Leader-basher | 2,016 | 291 | 14.4% (13.0% to 16.0%) | 136 | 3.51 (3.45 to 3.58) | 1385 (1369 to 1400) |
-| Aggressive | 2,016 | 90 | 4.5% (3.6% to 5.5%) | 130 | 4.28 (4.22 to 4.33) | 1261 (1245 to 1277) |
-| GreedyBot | 2,016 | 13 | 0.6% (0.4% to 1.1%) | 123 | 4.61 (4.56 to 4.67) | 1200 (1182 to 1218) |
-| RandomBot | 2,016 | 0 | 0% (0% to 0.2%) | 143 | 5.66 (5.62 to 5.70) | 929 (903 to 951) |
+| Bot | Games | Placement score (95% CI) | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rating (95% CI) |
+|---|---|---|---|---|---|---|---|
+| Turtle (personality) | 2,016 | **+5.81** (+5.54 to +6.09) | 807 | **40.0%** (37.9% to 42.2%) | 178 | **2.15** (2.09 to 2.21) | **1604** (1588 to 1621) |
+| TurtleBot | 2,016 | +3.28 (+3.04 to +3.51) | 328 | 16.3% (14.7% to 17.9%) | 195 | 2.48 (2.43 to 2.54) | 1547 (1531 to 1563) |
+| Opportunist | 2,016 | +3.06 (+2.80 to +3.32) | 486 | 24.1% (22.3% to 26.0%) | 121 | 2.71 (2.65 to 2.77) | 1510 (1492 to 1526) |
+| DEFAULT | 2,016 | +3.01 (+2.73 to +3.29) | 537 | 26.6% (24.8% to 28.6%) | 129 | 2.77 (2.71 to 2.84) | 1500 (fixed) |
+| Good neighbour | 2,016 | +0.61 (+0.36 to +0.86) | 259 | 12.8% (11.5% to 14.4%) | 123 | 3.32 (3.26 to 3.39) | 1414 (1400 to 1430) |
+| Leader-basher | 2,016 | +0.10 (−0.16 to +0.37) | 291 | 14.4% (13.0% to 16.0%) | 136 | 3.51 (3.45 to 3.58) | 1385 (1369 to 1400) |
+| Aggressive | 2,016 | −2.91 (−3.12 to −2.69) | 90 | 4.5% (3.6% to 5.5%) | 130 | 4.28 (4.22 to 4.33) | 1261 (1245 to 1277) |
+| GreedyBot | 2,016 | −4.37 (−4.56 to −4.17) | 13 | 0.6% (0.4% to 1.1%) | 123 | 4.61 (4.56 to 4.67) | 1200 (1182 to 1218) |
+| RandomBot | 2,016 | −8.60 (−8.74 to −8.46) | 0 | 0% (0% to 0.2%) | 143 | 5.66 (5.62 to 5.70) | 929 (903 to 951) |
 
 What it shows:
 
@@ -484,14 +530,118 @@ What it shows:
   table, 4.5% with TurtleBot alone, 2.2% with the Turtle alone and 0.4% with
   neither.
 
+### The champion: trading cards and knockouts (M5 step 1)
+
+From M5 the AI is **one bot, the champion**: a HeuristicBot whose weights,
+`DEFAULT`, are tuned for the best placement score at any table. The other
+bots are its sparring partners. It is tested in two places:
+
+- **The sparring tables** (`eval/league.py --candidate heuristic`): the
+  champion at every table, with five of the eight sparring partners
+  (GreedyBot, TurtleBot, the M4 weights and the five personalities). The
+  56 ways of choosing five go by in turn, each rotated through all six
+  seats.
+- **Against five GreedyBots** (`eval/tournament.py`).
+
+Two things it couldn't do before:
+
+- **Trade or wait.** The M4 weights traded every set straight away (0 of
+  2,404 optional trades waited, in 40 tuning games). Now four features weigh
+  waiting: the chance the next card makes a 10 or is a wild, times what a
+  10 would add; whether it holds 4 cards, so a fifth would force a trade next
+  turn anyway; how much the armies would protect a continent it holds; and
+  how much they'd raise its chance of a knockout this turn. The chance of
+  the next card comes from the 44-card deck less the cards it can see: its
+  own hand and the traded sets, which go to the bottom of the pile
+  (`bots/deck.py`). It never sees another player's cards.
+- **Plan knockouts.** A knockout planner (`bots/knockout.py`) works out,
+  for every opponent with 4 territories or fewer, whether it can take all
+  of them this turn, from one stack or several, at what chance and how many
+  troops it expects to lose. It also works out what their cards would give
+  it: a trade straight away, the armies of the forced trades, and a second
+  knockout with those armies. Four features use it on every attack, and
+  where it places its armies before attacking follows from them.
+
+**Tuning.** I started from whichever of the M4 weights and the Turtle
+personality scored better at the sparring tables. On tuning seeds 10000 and
+up (336 sparring games and 600 against GreedyBots each), the M4 weights
+scored +2.13 and +5.82 and the Turtle +5.29 and +5.52, so the champion
+starts from the Turtle. Then I tried six settings of the eight new weights.
+The five that kept the Turtle's caution added about a point against
+GreedyBots (+6.2 to +6.7), and at the sparring tables all scored +5.3 to
++5.6, within each other's confidence intervals (about ±0.7). A lower bar for attacking gave the best score
+against GreedyBots (+7.09) but the worst at the sparring tables (+4.07). I
+kept the one that scored best at the sparring tables (+5.57, and +6.62
+against GreedyBots). The tuning took 15 minutes 40 seconds on 6 worker
+processes.
+
+**Before and after**, seeds from 0. Before is the M4 weights (`heuristic_m4`),
+after the champion. The sparring tables use seeds 0 to 167 (1,008 games,
+every lineup 3 times from all six seats); against GreedyBots, seeds 0 to 499
+(3,000 games). 2026-12-08:
+
+| | At the sparring tables: before | After | v 5 GreedyBots: before | After |
+|---|---|---|---|---|
+| **Placement score** (95% CI) | +2.04 (+1.63 to +2.46) | **+5.58** (+5.18 to +5.97) | +5.88 (+5.61 to +6.15) | **+6.43** (+6.19 to +6.67) |
+| Win rate (95% CI) | 23.2% (20.7% to 25.9%) | **42.1%** (39.1% to 45.1%) | 56.1% (54.4% to 57.9%) | 55.2% (53.4% to 57.0%) |
+| Finishing position (95% CI) | 3.01 (2.91 to 3.10) | **2.19** (2.10 to 2.27) | 2.27 (2.21 to 2.33) | **2.09** (2.04 to 2.14) |
+| Optional trades it waited on | 0% | 23% | 0% | 25% |
+| Trades paying 10 | 59% | 66% | 60% | 67% |
+| Missed kills a game | 1.60 | **0.22** | 0.39 | **0.02** |
+| Knockouts a game | 1.12 | **2.31** | 2.12 | 2.84 |
+| Rounds a game; draws | 49.0; 46 (4.6%) | 51.8; 68 (6.7%) | 20.3; 0 | 23.1; 4 (0.1%) |
+
+A **missed kill** is ending its attacks while the knockout planner gave it
+a 90% or better chance of knocking out a player holding cards. The
+before-against-GreedyBots column is exactly the DEFAULT row of the M4 step 4
+table (same weights, same seeds, same games).
+
+**The sparring tables after** (each partner's numbers are from its 630
+games with the champion):
+
+| Bot | Games | Placement score (95% CI) | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rating (95% CI) |
+|---|---|---|---|---|---|---|---|
+| **Champion** | 1,008 | **+5.58** (+5.18 to +5.97) | 424 | **42.1%** (39.1% to 45.1%) | 68 | **2.19** (2.10 to 2.27) | 1500 (fixed) |
+| Turtle (personality) | 630 | +4.33 (+3.80 to +4.86) | 196 | 31.1% (27.6% to 34.8%) | 57 | 2.45 (2.33 to 2.57) | 1475 (1447 to 1503) |
+| M4 weights | 630 | +0.82 (+0.31 to +1.33) | 105 | 16.7% (14.0% to 19.8%) | 34 | 3.27 (3.15 to 3.40) | 1350 (1323 to 1373) |
+| TurtleBot | 630 | +0.13 (−0.35 to +0.60) | 56 | 8.9% (6.9% to 11.4%) | 52 | 3.34 (3.22 to 3.47) | 1340 (1312 to 1367) |
+| Opportunist | 630 | +0.26 (−0.20 to +0.72) | 72 | 11.4% (9.2% to 14.2%) | 34 | 3.38 (3.27 to 3.50) | 1335 (1310 to 1357) |
+| Good neighbour | 630 | −1.04 (−1.48 to −0.61) | 38 | 6.0% (4.4% to 8.2%) | 45 | 3.71 (3.60 to 3.82) | 1288 (1262 to 1314) |
+| Leader-basher | 630 | −2.39 (−2.80 to −1.97) | 36 | 5.7% (4.2% to 7.8%) | 46 | 4.12 (4.02 to 4.23) | 1227 (1200 to 1252) |
+| Aggressive | 630 | −4.51 (−4.88 to −4.14) | 12 | 1.9% (1.1% to 3.3%) | 36 | 4.67 (4.57 to 4.77) | 1139 (1110 to 1165) |
+| GreedyBot | 630 | −6.51 (−6.85 to −6.18) | 1 | 0.2% (0.0% to 0.9%) | 36 | 5.15 (5.06 to 5.24) | 1047 (1015 to 1073) |
+
+What it shows:
+
+- **The champion scores 2.7 times as much as the M4 weights at the
+  sparring tables** (+5.58 against +2.04) and wins 42% of its games there,
+  2.5 times its share. Most of that is the Turtle's caution: in the
+  before run, the Turtle personality scored +5.60 at its 630 of those
+  tables.
+- **Trading and knockouts add about a point against GreedyBots**. The
+  Turtle personality scored +5.16 (47.1% wins) on the same 3,000 games in
+  M4 step 4; the champion scores +6.43 (55.2%). It misses almost no kills
+  (0.02 a game, against 0.39 for the M4 weights) and knocks out a third
+  more players. It wins slightly less than the M4 weights against
+  GreedyBots, but finishes higher on average, so it scores more.
+- **It now waits** on about a quarter of optional trades, and two thirds
+  of its trades pay 10, against three fifths before.
+- **The cost is draws and speed.** Six champions together stall: in 120
+  mirror games 18% were 200-round draws, and games averaged 104 rounds
+  (Speed, below). That matters for M5: tables of champions and their
+  descendants will be slow, and many will end in stalemates.
+
+These runs took 8 minutes 48 seconds on 6 worker processes: 3:03 and 4:31
+for the sparring tables, 0:23 and 0:51 against GreedyBots.
+
 ## How it's organised
 
 | Folder | What's in it |
 |---|---|
 | `engine/` | The game rules, in pure Python and numpy, so the same code runs in training, tests and the browser (through Pyodide) |
-| `bots/` | Players: random, greedy, turtle, heuristic (to be evolved) with five personalities, and later neural |
+| `bots/` | Players: random, greedy, turtle, heuristic (the champion, to be evolved) with five personalities as sparring partners, and later neural; `deck.py` (what a bot can know about the deck) and `knockout.py` (the knockout planner) |
 | `training/` | Evolution and self-play training scripts |
-| `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings: win rates with confidence intervals, bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
+| `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings, or one candidate at every sparring table: placement scores and win rates with confidence intervals (`scoring.py` holds the points), bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
 | `tests/` | A pytest test for every rule |
 | `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
 | `scripts/` | Helper scripts: building and serving the web page, checking it in Chrome, replaying game logs |
@@ -554,6 +704,26 @@ more on every move (the old weights on the new code play 5.5 games a
 second, 93 microseconds a move), and the longer games grow bigger stacks,
 so more battles need a new exact odds table (about a quarter of the time).
 Making this faster is a job for later.
+
+**The champion (M5 step 1) is much slower in its mirror.** On the same 120
+games on one core (seeds 0 to 19, from every seat, with table stats and
+style numbers):
+
+| Six of | Games per second | Rounds a game | Draws | Microseconds a move |
+|---|---|---|---|---|
+| M4 weights | 3.6 | 53.9 | 0 | 131 |
+| Champion | 0.3 | 104.2 | 22 (18%) | 617 in games that finish, 3,600 in draws |
+
+A profile of two of its games puts 80% to 95% of the time in building
+exact odds tables for battles the bots weigh up (`engine/battle.py`), not
+in the new features: the knockout planner took about 13% of a finished
+game. The Turtle's weights build bigger stacks, so more battles need a new
+table, and a stalemate grows stacks into the thousands. The champion's
+games against GreedyBots are quick (59 a second on 6 workers, against 133
+for the M4 weights), and the sparring tables play 3.7 a second on 6 workers
+(5.5 before). Speeding up the tables (for example, working out the odds
+for every smaller battle in one go) is a job for M5 before evolution
+plays many champion tables.
 
 **Long stalemates.** In a 200-round stalemate the stacks reach thousands of
 troops, and the exact odds table for every battle a bot weighs up used to

@@ -21,12 +21,14 @@ Children 0 to 5 are the bots' rngs in ``scripts/random_games.py``, so with a
 RandomBot candidate in seat 0 against RandomBots, game (seed, 0) is exactly
 game ``seed`` there.
 
-**What it reports.** Games, the candidate's wins and win rate with a 95%
-Wilson confidence interval, draws (games that reach ``max_rounds``), its
-average finishing position (1 is first, 6 last; section 4.4) with a 95%
-confidence interval, and average rounds. Chance in 6-player FFA is a 16.7%
-win rate and an average position of 3.5. Results go to
-``runs/tournament-<name>.json``, every game included.
+**What it reports.** Games, the candidate's **placement score** (the
+headline: points by finishing place, eval/scoring.py, chance 0) with a 95%
+confidence interval, its wins and win rate with a 95% Wilson confidence
+interval, draws (games that reach ``max_rounds``), its average finishing
+position (1 is first, 6 last; section 4.4) with a 95% confidence interval,
+and average rounds. Chance in 6-player FFA is a 16.7% win rate and an
+average position of 3.5. Results go to ``runs/tournament-<name>.json``,
+every game included.
 
 Run it from the project folder:
 
@@ -34,13 +36,18 @@ Run it from the project folder:
     python eval/tournament.py --candidate random --field greedy --seeds 100 --workers 1
 
 Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot), ``turtle``
-(TurtleBot), ``heuristic`` (HeuristicBot with its hand-set ``DEFAULT``
-weights), ``heuristic_v1`` (HeuristicBot with ``DEFAULT_V1``, the weights
-before M4 step 3, for comparison) and the five personalities
-(bots/personalities.py): ``heuristic_aggressive``, ``heuristic_turtle``,
+(TurtleBot), ``heuristic`` (HeuristicBot with ``DEFAULT``, the champion's
+weights), ``heuristic_m4`` (``DEFAULT_M4``, the weights at the end of M4),
+``heuristic_v1`` (``DEFAULT_V1``, the weights before M4 step 3) and the five
+personalities (bots/personalities.py, sparring partners):
+``heuristic_aggressive``, ``heuristic_turtle``,
 ``heuristic_good_neighbour``, ``heuristic_leader_basher`` and
-``heuristic_opportunist``. Games are played with ``engine.game.play_game``,
-so bots that remember (``observe``) see every move.
+``heuristic_opportunist``. Any weights file works too:
+``weights:<path>`` is a HeuristicBot with the weights saved there
+(``save_weights``; a path from the project folder), which is how tuning
+and evolution try out weights. Games are played with
+``engine.game.play_game``, so bots that remember (``observe``) see every
+move.
 
 **What else it counts.** Every game is also watched by
 eval/table_stats.py's ``TableStats``: bonus breaks, how many turns each
@@ -74,12 +81,13 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
-from bots.heuristic_bot import DEFAULT_V1, HeuristicBot, default_bot  # noqa: E402
+from bots.heuristic_bot import DEFAULT_M4, DEFAULT_V1, HeuristicBot, default_bot, load_weights  # noqa: E402
 from bots.personalities import PERSONALITIES, personality_bot  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
 from bots.turtle_bot import TurtleBot  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
+from eval.scoring import format_score, placement_points, score_fields  # noqa: E402
 from eval.style import StyleStats, style_summary  # noqa: E402
 from eval.table_stats import RUNAWAY, TableStats  # noqa: E402
 
@@ -89,18 +97,61 @@ def heuristic_v1(rng: np.random.Generator) -> HeuristicBot:
     return HeuristicBot(DEFAULT_V1, rng)
 
 
+def heuristic_m4(rng: np.random.Generator) -> HeuristicBot:
+    """A HeuristicBot with the weights from the end of M4."""
+    return HeuristicBot(DEFAULT_M4, rng)
+
+
 #: Bots by name: (makes one from an rng, its name in reports).
 BOTS = {
     "random": (RandomBot, "RandomBot"),
     "greedy": (GreedyBot, "GreedyBot"),
     "turtle": (TurtleBot, "TurtleBot"),
     "heuristic": (default_bot, "HeuristicBot"),
+    "heuristic_m4": (heuristic_m4, "HeuristicBot (M4 weights)"),
     "heuristic_v1": (heuristic_v1, "HeuristicBot (v1 weights)"),
     **{
         f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBot ({p.label})")
         for name, p in PERSONALITIES.items()
     },
 }
+
+#: A bot name of this form is a HeuristicBot with the weights in a file.
+WEIGHTS_PREFIX = "weights:"
+
+
+def _weights_file(name: str) -> Path:
+    path = Path(name[len(WEIGHTS_PREFIX) :])
+    return path if path.is_absolute() else ROOT / path
+
+
+def check_bot(name: str) -> None:
+    """Raise ValueError unless ``name`` is a bot in ``BOTS`` or a
+    ``weights:<path>`` whose file holds weights."""
+    if name in BOTS:
+        return
+    if name.startswith(WEIGHTS_PREFIX):
+        load_weights(_weights_file(name))  # raises if it isn't a weights file
+        return
+    raise ValueError(f"unknown bot {name!r} (known: {', '.join(BOTS)}, or {WEIGHTS_PREFIX}<path>)")
+
+
+def make_bot(name: str, rng: np.random.Generator):
+    """A bot by its name in ``BOTS``, or a HeuristicBot with the weights in
+    the file ``weights:<path>`` names, named after the file."""
+    if name.startswith(WEIGHTS_PREFIX):
+        path = _weights_file(name)
+        return HeuristicBot(load_weights(path), rng, name=path.stem)
+    return BOTS[name][0](rng)
+
+
+def bot_name(name: str) -> str:
+    """A bot's name in reports: "GreedyBot", or "HeuristicBot (tune3)" for
+    ``weights:runs/tune3.json``."""
+    if name.startswith(WEIGHTS_PREFIX):
+        return f"HeuristicBot ({_weights_file(name).stem})"
+    return BOTS[name][1]
+
 
 #: Worker processes unless told otherwise. On my Mac, batches of games use
 #: at most 6 (CLAUDE.md section 9): every core makes it too hot.
@@ -151,7 +202,7 @@ def make_players(candidate: str, field: str, seed: int, seat: int, num_players: 
     everywhere else, each with its rng from the module docstring's scheme."""
     children = np.random.SeedSequence(seed).spawn(num_players * num_players)
     return [
-        BOTS[candidate if p == seat else field][0](np.random.default_rng(children[num_players * seat + p]))
+        make_bot(candidate if p == seat else field, np.random.default_rng(children[num_players * seat + p]))
         for p in range(num_players)
     ]
 
@@ -172,7 +223,8 @@ def play_one(job: tuple) -> dict:
         "winner": champion,
         "won": champion == seat,
         "draw": champion is None,
-        "position": finishing_order(state).index(seat) + 1,  # 1 is first
+        "position": (position := finishing_order(state).index(seat) + 1),  # 1 is first
+        "points": placement_points(position, rules.num_players),
         "rounds": state.round,
         "moves": moves,
         "table": table.result(),
@@ -189,8 +241,7 @@ def run_tournament(candidate: str, field: str, seeds, rules: RuleSet | None = No
     most 6); 1 plays in this process. The results don't depend on it.
     """
     for name in (candidate, field):
-        if name not in BOTS:
-            raise ValueError(f"unknown bot {name!r} (known: {', '.join(BOTS)})")
+        check_bot(name)
     rules = RuleSet() if rules is None else rules
     seeds = [int(s) for s in seeds]
     jobs = [(candidate, field, seed, seat, rules) for seed in seeds for seat in range(rules.num_players)]
@@ -242,11 +293,12 @@ def summarise(candidate: str, field: str, rules: RuleSet, seeds: list, games: li
     return {
         "candidate": candidate,
         "field": field,
-        "matchup": f"{BOTS[candidate][1]} v {num_players - 1} {plural(BOTS[field][1])}",
+        "matchup": f"{bot_name(candidate)} v {num_players - 1} {plural(bot_name(field))}",
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rules": dataclasses.asdict(rules),
         "seeds": {"first": min(seeds), "last": max(seeds), "count": len(seeds)} if seeds else None,
         "games": n,
+        **score_fields([g["position"] for g in games], num_players),
         "wins": wins,
         "win_rate": wins / n,
         "win_rate_ci95": [low, high],
@@ -310,9 +362,11 @@ def report(s: dict) -> str:
     lo, hi = s["win_rate_ci95"]
     plo, phi = s["average_position_ci95"]
     seeds = s["seeds"]
+    score = format_score(s.get("placement_score"), *s.get("placement_score_ci95", (None, None)))
     return "\n".join(
         [
             f"{s['matchup']}: {s['games']:,} games ({seeds['count']:,} seeds x {s['games'] // seeds['count']} seats)",
+            f"  Placement score    {score} (95% CI; chance 0)",
             f"  Wins               {s['wins']:,}: {s['win_rate']:.1%} (95% CI {lo:.1%} to {hi:.1%}; chance {s['chance_win_rate']:.1%})",
             f"  Draws              {s['draws']:,} ({s['draw_rate']:.1%})",
             f"  Finishing position {s['average_position']:.2f} (95% CI {plo:.2f} to {phi:.2f}; chance {s['chance_average_position']:.1f})",
@@ -348,7 +402,7 @@ def style_lines(st: dict | None) -> list[str]:
         return []
 
     def f(key, fmt):
-        return "–" if st[key] is None else fmt.format(st[key])
+        return "–" if st.get(key) is None else fmt.format(st[key])
 
     return [
         f"  Its style          {f('attacks_per_turn', '{:.2f}')} attacks a turn at {f('attack_win_chance', '{:.0%}')} "
@@ -356,14 +410,17 @@ def style_lines(st: dict | None) -> list[str]:
         f"                     leader ratio {f('leader_ratio', '{:.2f}')}, {f('truce_attack_share', '{:.1%}')} of attacks "
         f"on truce partners, hits back {f('hit_back_rate', '{:.0%}')}",
         f"                     a game: {f('bonus_breaks_per_game', '{:.1f}')} bonus breaks, "
-        f"{f('continent_rounds_per_game', '{:.1f}')} rounds holding a continent, {f('knockouts_per_game', '{:.2f}')} knockouts",
+        f"{f('continent_rounds_per_game', '{:.1f}')} rounds holding a continent, {f('knockouts_per_game', '{:.2f}')} knockouts, "
+        f"{f('missed_kills_per_game', '{:.2f}')} missed kills",
+        f"                     waited on {f('waited_share', '{:.0%}')} of optional trades; "
+        f"{f('trades_paying_10_share', '{:.0%}')} of {f('trades_per_game', '{:.1f}')} trades a game paid 10",
     ]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--candidate", required=True, choices=BOTS, help="the bot being tested")
-    parser.add_argument("--field", required=True, choices=BOTS, help="the bot filling the other five seats")
+    parser.add_argument("--candidate", required=True, help=f"the bot being tested: {', '.join(BOTS)}, or {WEIGHTS_PREFIX}<path>")
+    parser.add_argument("--field", required=True, help="the bot filling the other five seats (the same choices)")
     parser.add_argument("--seeds", type=int, default=500, help="how many seeds; each gives 6 games (default 500)")
     parser.add_argument("--first-seed", type=int, default=0, help="the first seed (default 0)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"processes (default {DEFAULT_WORKERS})")

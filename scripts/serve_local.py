@@ -238,6 +238,16 @@ class LocalHandler(SimpleHTTPRequestHandler):
         self._reply_json(HTTPStatus.OK, {"ok": True, "saved": len(positions)})
 
 
+class LocalServer(ThreadingHTTPServer):
+    """A ThreadingHTTPServer that queues more waiting connections. The game
+    page fetches its Python files all at once and Chrome opens 6 connections
+    together. With Python's default queue of 5, 2 of 8 page loads failed
+    with "Failed to fetch" on 2026-12-08; with 128, none of 28 did (a rare
+    failed load can still come from the network, e.g. Pyodide's CDN)."""
+
+    request_queue_size = 128
+
+
 def make_server(
     port: int = 8000,
     web_dir: Path = WEB,
@@ -249,7 +259,7 @@ def make_server(
     web_dir = Path(web_dir).resolve()
     settings = {"web_dir": web_dir, "private_map": Path(private_map), "map_json": Path(map_json), "quiet": quiet}
     handler = type("Handler", (LocalHandler,), settings)
-    return ThreadingHTTPServer((HOST, port), functools.partial(handler, directory=str(web_dir)))
+    return LocalServer((HOST, port), functools.partial(handler, directory=str(web_dir)))
 
 
 def main() -> None:
