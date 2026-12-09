@@ -2,9 +2,10 @@
 
 The champion is a HeuristicBot (bots/heuristic_bot.py): it scores every
 candidate move with ``weights · features``. This searches over the whole
-weight vector, starting from the hand-set ``DEFAULT``, for the weights with
-the best **placement score** (eval/scoring.py: +12 for first, ..., -10 for
-sixth) at a mix of 6-player tables.
+weight vector, starting from the hand-set M5 step 2 weights
+(``DEFAULT_M5S2``, where the overnight run that gave the champion started),
+for the weights with the best **placement score** (eval/scoring.py: +12 for
+first, ..., -10 for sixth) at a mix of 6-player tables.
 
 **The search.** CMA-ES (the ``cma`` package, training only: never imported
 by engine/ or bots/). It works in scaled coordinates, ``z = (w - start) /
@@ -100,7 +101,7 @@ import cma  # noqa: E402
 import numpy as np  # noqa: E402
 
 from bots.features import FEATURE_GROUPS, FEATURE_NAMES  # noqa: E402
-from bots.heuristic_bot import DEFAULT, DEFAULT_M5S1, HeuristicBot, check_weights, save_weights  # noqa: E402
+from bots.heuristic_bot import DEFAULT_M5S1, DEFAULT_M5S2, HeuristicBot, check_weights, save_weights  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
 from engine.rules import RuleSet  # noqa: E402
 from eval.league import SPARRING  # noqa: E402
@@ -309,7 +310,7 @@ def rules_for(config: dict) -> RuleSet:
 
 
 def new_state(config: dict) -> dict:
-    start = check_weights(DEFAULT)
+    start = check_weights(DEFAULT_M5S2)
     n = len(FEATURE_NAMES)
     es = cma.CMAEvolutionStrategy(
         np.zeros(n),
@@ -641,7 +642,7 @@ def write_summary(folder: Path, state: dict, reason: str) -> None:
     shown = [start_entry] + [e for e in (best_entry, final_entry) if e is not start_entry]
     shown = list({id(e): e for e in shown}.values())
     for e in shown:
-        tag = "start (hand-set DEFAULT)" if e is start_entry else e["label"]
+        tag = "start (hand-set DEFAULT_M5S2)" if e is start_entry else e["label"]
         if e is best_entry and e is not start_entry:
             tag += " (best)"
         if e is final_entry and e is not start_entry:

@@ -109,7 +109,7 @@ BOT_KINDS = {
     "greedy": (GreedyBot, "GreedyBots, which follow a few simple greedy rules"),
     "heuristic": (
         default_bot,
-        "HeuristicBots, which weigh up each move and remember how every player has treated them",
+        "HeuristicBots with the champion's evolved weights, which weigh up each move and remember how every player has treated them",
     ),
     **{
         f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBots with the {p.label} personality: {p.about}")
@@ -131,7 +131,7 @@ MIXED_ABOUT = (
 TABLE_KINDS = ("random", "greedy", "heuristic", MIXED)
 
 #: The kind of bot that plays the human's seat when asked to, with mixed
-#: personalities: HeuristicBot with DEFAULT weights.
+#: personalities: HeuristicBot with DEFAULT weights (the evolved champion).
 MIXED_AUTOPLAY = "heuristic"
 
 

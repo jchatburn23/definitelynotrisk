@@ -18,7 +18,7 @@ from bots.deck import (
     unseen_counts,
 )
 from bots.features import Context, as_dict, dense
-from bots.heuristic_bot import DEFAULT, HeuristicBot, default_bot
+from bots.heuristic_bot import DEFAULT, DEFAULT_M5S2, HeuristicBot, default_bot
 from bots.memory import Memory
 from engine.actions import SkipTrade, TradeCards
 from engine.cards import fixed_value, valid_sets
@@ -106,8 +106,11 @@ def test_forced_trades_after_a_knockout_pay_the_best_sets_until_fewer_than_5():
 @pytest.mark.parametrize("seed", [2, 9])
 def test_memory_knows_which_traded_cards_are_still_in_the_pile(seed):
     """In a whole game, the cards Memory lists are always exactly the bottom
-    of the real draw pile, and it never lists more than the pile holds."""
-    bots = [default_bot(np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(6)]
+    of the real draw pile, and it never lists more than the pile holds.
+    Played by the hand-set M5 step 2 weights, whose games trade enough for
+    the pile to come round (six evolved champions can sit out 200 rounds
+    without trading much)."""
+    bots = [HeuristicBot(DEFAULT_M5S2, np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(6)]
     watching = observers(bots)
     rng = np.random.default_rng(seed)
     state = new_game(RuleSet(), rng)

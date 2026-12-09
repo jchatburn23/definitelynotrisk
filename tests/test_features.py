@@ -22,7 +22,7 @@ from bots.features import (
     continent_progress,
     dense,
 )
-from bots.heuristic_bot import DEFAULT, HeuristicBot
+from bots.heuristic_bot import DEFAULT, DEFAULT_M5S2, HeuristicBot
 from bots.memory import Memory
 from engine import battle
 from engine.game import new_game, step, trade_value
@@ -522,8 +522,8 @@ def test_kingmaking_is_knocking_out_a_minor_player_while_the_leader_runs_away():
 # ---- Against real games ------------------------------------------------------------------
 
 
-# Features that can stay 0 through these three games with the champion's
-# weights: a knockout whose forced trade sets up a second knockout, a trade
+# Features that can stay 0 through these three games (the champion's weights
+# and the hand-set M5 step 2 weights, three seats each): a knockout whose forced trade sets up a second knockout, a trade
 # whose armies make a knockout possible, and knocking out a minor player
 # while the leader runs away. Hand-made boards test them (test_knockout.py,
 # test_trade_or_wait.py and
@@ -533,11 +533,15 @@ RARE = {"kill_chain", "trade_knockout", "kingmaking"}
 
 def test_scores_equal_weights_dot_features_and_every_feature_gets_used():
     """In real games, every candidate's score is exactly weights · features,
-    and every feature, bar a few rare ones, is non-zero somewhere."""
+    and every feature, bar a few rare ones, is non-zero somewhere. The
+    champion alternates with the hand-set M5 step 2 weights: six evolved
+    champions can sit out all 200 rounds with nobody weak enough to knock
+    out, so the knockout features would never come up."""
     seen = set()
     checked = 0
     for seed, rules in [(1, RuleSet()), (2, RuleSet()), (4, RuleSet(fortify_mode="adjacent"))]:
-        bots = [HeuristicBot(DEFAULT, np.random.default_rng(s)) for s in np.random.SeedSequence(seed).spawn(6)]
+        children = np.random.SeedSequence(seed).spawn(6)
+        bots = [HeuristicBot((DEFAULT, DEFAULT_M5S2)[p % 2], np.random.default_rng(s)) for p, s in enumerate(children)]
         rng = np.random.default_rng(seed)
         state = new_game(rules, rng)
         decisions = 0

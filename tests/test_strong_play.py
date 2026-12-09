@@ -25,7 +25,7 @@ from bots.features import (
     runaway_excess,
     runaway_threshold,
 )
-from bots.heuristic_bot import DEFAULT, DEFAULT_M4, DEFAULT_M5S1, GRAB, HeuristicBot
+from bots.heuristic_bot import DEFAULT, DEFAULT_M4, DEFAULT_M5S1, DEFAULT_M5S2, GRAB, HeuristicBot
 from bots.memory import Memory
 from engine.actions import Attack, EndAttack, MoveIn, TradeCards, move_in_choices
 from engine.game import step
@@ -110,8 +110,11 @@ def test_armies_lost_counts_expected_losses_in_armies_up_to_ten():
 
 
 def test_a_card_grab_takes_the_fewest_troops_for_90_percent_and_moves_in_the_fewest():
+    # The hand-set M5 step 2 weights, which lean towards grabbing a card.
+    # Evolution took card_grab to about 0 (M5 step 3): the champion sends
+    # all 39 here instead.
     state = board({"brazil": 40}, round=20)
-    b = bot()
+    b = bot(DEFAULT_M5S2)
     grabs = [(score, a) for score, a, _, plan in b.options(state) if plan == GRAB]
     k = min_attackers(1, GRAB_CHANCE, "balanced")
     assert grabs and all(a.commit == k for _, a in grabs)

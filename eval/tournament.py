@@ -34,10 +34,22 @@ Run it from the project folder:
 
     python eval/tournament.py --candidate greedy --field random --seeds 500
     python eval/tournament.py --candidate random --field greedy --seeds 100 --workers 1
+    python eval/tournament.py --candidate heuristic_m5s2 --strong --seeds 100
+
+**The strong tables** (``--strong``, instead of ``--field``): the candidate
+against five copies of the champion and against five copies of the champion
+before it (``STRONG``), one tournament each, reported and saved like any
+other (``runs/tournament-<name>-vs-<field>.json``, ``<name>`` being the
+candidate unless ``--name`` says otherwise). The sparring tables and
+GreedyBots are weaker than the champion; these show whether a bot holds up
+against strong ones.
 
 Bots: ``random`` (RandomBot), ``greedy`` (GreedyBot), ``turtle``
 (TurtleBot), ``heuristic`` (HeuristicBot with ``DEFAULT``, the champion's
-weights), ``heuristic_m4`` (``DEFAULT_M4``, the weights at the end of M4),
+evolved weights from models/champion.json), ``heuristic_m5s2``
+(``DEFAULT_M5S2``, the hand-set weights of M5 step 2, the champion before),
+``heuristic_m5s1`` (``DEFAULT_M5S1``, the champion of M5 step 1),
+``heuristic_m4`` (``DEFAULT_M4``, the weights at the end of M4),
 ``heuristic_v1`` (``DEFAULT_V1``, the weights before M4 step 3) and the five
 personalities (bots/personalities.py, sparring partners):
 ``heuristic_aggressive``, ``heuristic_turtle``,
@@ -69,6 +81,7 @@ import math
 import multiprocessing
 import os
 import platform
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -81,7 +94,15 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
-from bots.heuristic_bot import DEFAULT_M4, DEFAULT_M5S1, DEFAULT_V1, HeuristicBot, default_bot, load_weights  # noqa: E402
+from bots.heuristic_bot import (  # noqa: E402
+    DEFAULT_M4,
+    DEFAULT_M5S1,
+    DEFAULT_M5S2,
+    DEFAULT_V1,
+    HeuristicBot,
+    default_bot,
+    load_weights,
+)
 from bots.personalities import PERSONALITIES, personality_bot  # noqa: E402
 from bots.odds import load_table, table_loaded  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
@@ -108,6 +129,11 @@ def heuristic_m5s1(rng: np.random.Generator) -> HeuristicBot:
     return HeuristicBot(DEFAULT_M5S1, rng)
 
 
+def heuristic_m5s2(rng: np.random.Generator) -> HeuristicBot:
+    """A HeuristicBot with the hand-set weights from M5 step 2."""
+    return HeuristicBot(DEFAULT_M5S2, rng)
+
+
 #: Bots by name: (makes one from an rng, its name in reports).
 BOTS = {
     "random": (RandomBot, "RandomBot"),
@@ -116,6 +142,7 @@ BOTS = {
     "heuristic": (default_bot, "HeuristicBot"),
     "heuristic_m4": (heuristic_m4, "HeuristicBot (M4 weights)"),
     "heuristic_m5s1": (heuristic_m5s1, "HeuristicBot (M5 step 1 champion)"),
+    "heuristic_m5s2": (heuristic_m5s2, "HeuristicBot (M5 step 2 hand-set)"),
     "heuristic_v1": (heuristic_v1, "HeuristicBot (v1 weights)"),
     **{
         f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBot ({p.label})")
@@ -125,6 +152,11 @@ BOTS = {
 
 #: A bot name of this form is a HeuristicBot with the weights in a file.
 WEIGHTS_PREFIX = "weights:"
+
+#: The strong tables (``--strong``): five copies of the champion, and five
+#: of the champion before it. When a new champion is promoted, the old one
+#: keeps a name of its own (as ``heuristic_m5s2``) and takes the second place.
+STRONG: tuple[str, ...] = ("heuristic", "heuristic_m5s2")
 
 
 def _weights_file(name: str) -> Path:
@@ -290,6 +322,19 @@ table if it's there (``use_odds_table``). Games go out one at a time: a game tak
         return list(pool.imap_unordered(play, jobs, chunksize=1))
 
 
+def run_strong(candidate: str, seeds, rules: RuleSet | None = None, workers: int | None = None, fields=STRONG) -> dict:
+    """The candidate at the strong tables: ``{field: run_tournament(...)}``
+    for each field in ``fields`` (default ``STRONG``), on the same seeds."""
+    seeds = list(seeds)
+    return {field: run_tournament(candidate, field, seeds, rules, workers) for field in fields}
+
+
+def file_name(text: str) -> str:
+    """``text`` made safe for a file name: "weights:runs/a.json" becomes
+    "weights-runs-a.json"."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip("-") or "bot"
+
+
 def plural(name: str) -> str:
     """"GreedyBots", or "HeuristicBots (v1 weights)"."""
     base, sep, rest = name.partition(" (")
@@ -445,20 +490,31 @@ def style_lines(st: dict | None) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--candidate", required=True, help=f"the bot being tested: {', '.join(BOTS)}, or {WEIGHTS_PREFIX}<path>")
-    parser.add_argument("--field", required=True, help="the bot filling the other five seats (the same choices)")
+    parser.add_argument("--field", help="the bot filling the other five seats (the same choices)")
+    parser.add_argument("--strong", action="store_true", help=f"instead of --field: the strong tables, five of each of {', '.join(STRONG)}")
     parser.add_argument("--seeds", type=int, default=500, help="how many seeds; each gives 6 games (default 500)")
     parser.add_argument("--first-seed", type=int, default=0, help="the first seed (default 0)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"processes (default {DEFAULT_WORKERS})")
-    parser.add_argument("--name", help="saves to runs/tournament-<name>.json (default: <candidate>-vs-<field>)")
+    parser.add_argument(
+        "--name", help="saves to runs/tournament-<name>.json (default: <candidate>-vs-<field>); with --strong, to <name>-vs-<field>.json"
+    )
     args = parser.parse_args()
+    if bool(args.field) == args.strong:
+        parser.error("give either --field or --strong")
 
     seeds = range(args.first_seed, args.first_seed + args.seeds)
-    summary = run_tournament(args.candidate, args.field, seeds, workers=args.workers)
-    print(report(summary))
-    out = ROOT / "runs" / f"tournament-{args.name or f'{args.candidate}-vs-{args.field}'}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(summary, indent=1) + "\n")
-    print(f"Saved to {out}")
+    if args.strong:
+        summaries = run_strong(args.candidate, seeds, workers=args.workers)
+        names = {field: f"{args.name or file_name(args.candidate)}-vs-{field}" for field in summaries}
+    else:
+        summaries = {args.field: run_tournament(args.candidate, args.field, seeds, workers=args.workers)}
+        names = {args.field: args.name or file_name(f"{args.candidate}-vs-{args.field}")}
+    for field, summary in summaries.items():
+        print(report(summary))
+        out = ROOT / "runs" / f"tournament-{names[field]}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(summary, indent=1) + "\n")
+        print(f"Saved to {out}")
 
 
 if __name__ == "__main__":

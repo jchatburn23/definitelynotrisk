@@ -1,8 +1,10 @@
 """HeuristicBot: scores a short list of candidate moves with weights · features.
 
 The stage 1 bot (CLAUDE.md section 6). Its weights are a dict of named
-floats, one per feature in bots/features.py (a missing name counts as 0),
-hand-set for now (``DEFAULT``) and tuned by evolution later (M5). At each
+floats, one per feature in bots/features.py (a missing name counts as 0).
+The champion's weights, ``DEFAULT``, were evolved by training/evolve.py and
+are read from models/champion.json; older hand-set weights are kept for
+comparison (``DEFAULT_M5S2``, ``DEFAULT_M5S1``, ``DEFAULT_M4``). At each
 decision it lists a few candidates, scores each one as the sum of weight x
 feature, and plays the best; the rng breaks exact ties only.
 
@@ -202,7 +204,8 @@ DEFAULT_M5S1: dict[str, float] = {
     "kill_chain": 1.0,
 }
 
-#: The champion's weights (M5 step 2, 2026-12-09): ``DEFAULT_M5S1`` plus
+#: The champion's weights in M5 step 2 (2026-12-09), DEFAULT until M5 step
+#: 3: ``DEFAULT_M5S1`` plus
 #: the M5 step 2 features, hand-set so the bot leans the way strong human
 #: players play (CLAUDE.md section 6, "How strong players play"), as a
 #: starting point for evolution (training/evolve.py), which is free to find
@@ -226,7 +229,11 @@ DEFAULT_M5S1: dict[str, float] = {
 #:   grind a weak player with a willing partner and don't betray the partner;
 #:   take a knockout when it leaves me strong enough. At a quarter of the
 #:   first hand-set weights: at full weight each cost placement score.
-DEFAULT: dict[str, float] = {
+#:
+#: Frozen since M5 step 3: eval/tournament.py calls it ``heuristic_m5s2``.
+#: The overnight evolution run (training/evolve.py) started from these, and
+#: still does.
+DEFAULT_M5S2: dict[str, float] = {
     **DEFAULT_M5S1,
     # Continents
     "continent_hold": 2.0,
@@ -371,6 +378,18 @@ def save_weights(weights, path, name: str | None = None, **notes) -> None:
 def load_weights(path) -> dict[str, float]:
     """Read weights from a JSON file written by ``save_weights``."""
     return weights_from_json(Path(path).read_text())
+
+
+#: Where the champion's weights live: models/champion.json, next to bots/,
+#: on the Mac and in the browser (scripts/build_web.py ships models/).
+CHAMPION_FILE = Path(__file__).resolve().parent.parent / "models" / "champion.json"
+
+#: The champion's weights (M5 step 3, 2026-12-09): evolved by
+#: training/evolve.py, overnight from ``DEFAULT_M5S2`` (34 generations,
+#: 313,344 games), generation 18, the best on the run's held-out tables and
+#: confirmed on fresh seeds (decisions log, 2026-12-09). Read from
+#: ``CHAMPION_FILE``, so promoting other weights means replacing that file.
+DEFAULT: dict[str, float] = load_weights(CHAMPION_FILE)
 
 
 # ---- The bot ----------------------------------------------------------------------------

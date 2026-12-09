@@ -3,8 +3,8 @@
 A Risk-style world-conquest strategy game on the classic 42-territory map that
 you can play in your browser, and an AI that teaches itself to play it: one
 "champion" bot that aims for the best finishing place it can at any 6-player
-table. Its weights are tuned by hand for now, then by an evolutionary
-algorithm, and later perhaps by neural-network self-play.
+table. Its weights were tuned by hand, then evolved by an evolutionary
+algorithm (CMA-ES), and later perhaps by neural-network self-play.
 People who play against it always know it's an AI.
 
 This is a non-commercial portfolio project, written mostly by vibe coding with
@@ -17,7 +17,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 1,084 tests.
+players (6-player free-for-all by default) in `engine/`. There are 1,104 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -43,7 +43,12 @@ scores +5.58 at the sparring tables, against +2.04 for the M4 weights
 turns, move most troops in, leave Asia alone, break anyone clearly
 out-earning the table, grind a weak player with a partner), made its games
 8 times faster with a precomputed odds table, and added evolution
-(`training/evolve.py`, CMA-ES).
+(`training/evolve.py`, CMA-ES). Step 3 made the best weights of a 6-hour
+overnight run the champion: on fresh seeds it scores +7.05 at the sparring
+tables (the hand-set weights it started from: +5.85) and +8.16 against five
+GreedyBots (+5.92). Most of that gain is against weaker bots: at a table of
+strong bots it's only average, and six champions draw 35% of their games
+(below).
 
 ## Running it
 
@@ -217,8 +222,9 @@ against them. They must come out the same on any computer.
 ## Bots and results
 
 Four kinds of bot so far, all in `bots/`, plus five personalities. One of
-them is **the AI, the champion**: a `HeuristicBot` with the weights
-`DEFAULT`, which aims for the best placement score at any table. The others
+them is **the AI, the champion**: a `HeuristicBot` whose weights,
+`DEFAULT`, were evolved (M5 step 3) and live in `models/champion.json`; it
+aims for the best placement score at any table. The others
 are its sparring partners and test tables, frozen as they were at the end of
 M4: a good-neighbour style only works when the table plays along, so the
 champion has to hold up against aggressive and turtling players too.
@@ -270,10 +276,13 @@ champion has to hold up against aggressive and turtling players too.
   before breaking the bonus of someone who can hit back, avoids fighting
   other players while one runs away with the game, builds up next to the
   leader's biggest stack and doesn't leave weak players holding cards for
-  the leader to knock out. The champion's weights, `DEFAULT`, start from
-  the Turtle personality's (below), which did best at the sparring tables.
-  All weights were chosen on other seeds (10000 and up) than the ones
-  reported below.
+  the leader to knock out. The champion's hand-set weights (M5 steps 1 and
+  2) started from the Turtle personality's (below), which did best at the
+  sparring tables; since M5 step 3 its weights are evolved (below).
+  Hand-set weights were chosen on other seeds (10000 and up) than the ones
+  reported below. Evolution trains on seeds from 1,000,000 and picked its
+  best weights on held-out seeds from 0, so the evolved champion was
+  confirmed on fresh seeds (from 2000).
 - **Five personalities** (`bots/personalities.py`) are HeuristicBots that
   play in recognisable styles, so the tables the champion trains and is
   tested at are varied. Each is the M4 weights, `DEFAULT_M4`, with a few
@@ -763,18 +772,99 @@ check, the weights that changed most, and the best weights in the same
 format as `models/personalities/`. Nothing it finds becomes the champion
 until I've checked it on fresh seeds.
 
+### The evolved champion (M5 step 3)
+
+The overnight run (2026-12-09) ran for 6 hours: **34 generations** of a
+population of **16**, each candidate playing **576 games** a generation,
+**313,344 games** in all, on 6 worker processes, starting from the
+hand-set step 2 weights. Its held-out score rose for 18 generations, then
+drifted down a little: the run's best was **generation 18** (gen-0018),
+and the final weights (gen-0034) scored lower.
+
+![Placement score by generation in the overnight evolution run: the held-out scores at the sparring tables and against five GreedyBots rise from about +5.7 at the start to a peak of +7.3 and +8.3 at generation 18, then settle around +7](docs/evolution-overnight.svg)
+
+The chart shows each generation's best and mean candidate at the training
+tables (they change every generation, so those lines don't compare across
+generations) and, every third generation, the current best at held-out
+tables it never trains on, with 95% intervals.
+
+Picking the best of 13 checks on the same held-out games flatters the
+winner, so the starting weights, gen-0018 and gen-0034 were measured again
+on **fresh seeds**, never used in training or in its checks (2026-12-09):
+
+| Weights | Sparring tables, seeds 2000–2167: placement score (95% CI) | Win rate | v 5 GreedyBots, seeds 2000–2199: placement score (95% CI) | Win rate |
+|---|---|---|---|---|
+| Start (hand-set, M5 step 2) | +5.85 (+5.44 to +6.26) | 46.3% | +5.92 (+5.53 to +6.30) | 51.1% |
+| **gen-0018** | **+7.05** (+6.66 to +7.44) | **55.3%** | **+8.16** (+7.81 to +8.50) | **68.2%** |
+| gen-0034 (final) | +6.86 (+6.48 to +7.23) | 51.4% | +7.30 (+6.94 to +7.66) | 60.7% |
+
+Head to head, seeds 3000–3039 (240 games each): gen-0018 v 5 start weights
+−0.41 (−1.29 to +0.47), 15.0% wins; start v 5 gen-0018 −0.73 (−1.61 to
++0.16), 10.8% wins, with 17% of games drawn at 200 rounds. **Most of the
+gain is against weaker bots.**
+
+**gen-0018 is now the champion.** Its weights are `models/champion.json`
+(the run's `best-weights.json`, unchanged), `DEFAULT` reads them, and
+`heuristic` in tournaments, the league and the page's Bots menu plays them.
+The hand-set weights it started from are kept as `heuristic_m5s2`
+(`DEFAULT_M5S2`), and evolution still starts from them. As a check,
+`heuristic` reproduces the GreedyBot row above exactly: +8.16 (+7.81 to
++8.50), 68.2%.
+
+What evolution changed most, in steps of the search: it gave up card grabs
+(`card_grab` 0.7 → −0.03), breaks continent bonuses more readily
+(`breaks_continent` 1 → 1.87), holds a longer grudge (`grudge` 0.15 →
+0.55), keeps its borders thicker (`border_exposure` −0.8 → −1.42,
+`thin_after` −1.5 → −2.41, `stack` 2 → 2.95), and cares less about chaining
+knockouts (`kill_chain` 1 → 0.35) and more about the cards a knockout
+brings (`kill_cards` 2 → 3.14).
+
+**The strong tables.** The sparring partners and GreedyBots are all weaker
+than the champion. To see whether a bot holds up against strong ones,
+`eval/tournament.py --strong` plays it against five copies of the champion
+and against five copies of the champion before it (`heuristic_m5s2`):
+`STRONG` in `eval/tournament.py`, one tournament each, reported like any
+other. Seeds 0 to 99, 600 games each, 2026-12-09 (evolution's held-out
+checks used these deals too, but at other tables):
+
+| One bot v five | Placement score (95% CI) | Wins | Win rate (95% CI) | Draws | Finishing position (95% CI) | Rounds |
+|---|---|---|---|---|---|---|
+| Champion v 5 champions | +0.06 (−0.51 to +0.62) | 68 | 11.3% (9.0% to 14.1%) | **212 (35.3%)** | 3.47 (3.33 to 3.61) | 121.7 |
+| Champion v 5 step 2 hand-set | −0.06 (−0.63 to +0.51) | 104 | 17.3% (14.5% to 20.6%) | 12 (2.0%) | 3.52 (3.38 to 3.66) | 85.1 |
+| Step 2 hand-set v 5 champions | **−1.92** (−2.43 to −1.42) | 34 | **5.7%** (4.1% to 7.8%) | 86 (14.3%) | 3.96 (3.83 to 4.08) | 96.4 |
+| Step 2 hand-set v 5 step 2 hand-set | −0.06 (−0.63 to +0.51) | 102 | 17.0% (14.2% to 20.2%) | 17 (2.8%) | 3.54 (3.40 to 3.67) | 92.9 |
+
+```bash
+python eval/tournament.py --candidate heuristic_m5s2 --strong --seeds 100   # saves runs/tournament-heuristic_m5s2-vs-<field>.json
+```
+
+What it shows:
+
+- **Among hand-set bots the champion is only average** (−0.06, chance is
+  0): it hasn't learnt to beat strong bots at their own table.
+- **A table of champions is hard for an outsider:** the hand-set bot
+  scores −1.92 there and wins 5.7% of its games.
+- **Champions stall each other.** Six champions draw 35% of their games at
+  200 rounds, against 2.8% for six hand-set bots. In its mirror the
+  champion attacks 0.57 times a turn and takes a card on 24% of its turns
+  (the hand-set mirror: 1.85 and 82%). A draw ranks the players still in by
+  territories held, so sitting tight costs little.
+
+The strong-table runs took 4 minutes 12 seconds on 6 worker processes.
+
 ## How it's organised
 
 | Folder | What's in it |
 |---|---|
 | `engine/` | The game rules, in pure Python and numpy, so the same code runs in training, tests and the browser (through Pyodide) |
-| `bots/` | Players: random, greedy, turtle, heuristic (the champion, to be evolved) with five personalities as sparring partners, and later neural; `deck.py` (what a bot can know about the deck) and `knockout.py` (the knockout planner) |
+| `bots/` | Players: random, greedy, turtle, heuristic (the champion, evolved) with five personalities as sparring partners, and later neural; `deck.py` (what a bot can know about the deck) and `knockout.py` (the knockout planner) |
 | `training/` | Training scripts: `evolve.py` evolves the champion's weights with CMA-ES (the `cma` package, training only) |
-| `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings, or one candidate at every sparring table: placement scores and win rates with confidence intervals (`scoring.py` holds the points), bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
+| `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings, or one candidate at every sparring table, or at the strong tables (five champions, five of the one before): placement scores and win rates with confidence intervals (`scoring.py` holds the points), bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
 | `tests/` | A pytest test for every rule |
 | `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
 | `scripts/` | Helper scripts: building and serving the web page, checking it in Chrome, replaying game logs |
-| `models/` | Small, final models that the web page uses: the personalities' weights now, evolved weights later |
+| `models/` | Small, final models that the web page uses: the personalities' weights, and the champion's evolved weights (`champion.json`) |
+| `docs/` | Charts for this README: the overnight evolution run |
 
 ## Speed
 
@@ -864,13 +954,20 @@ doesn't need it. On the same 120 mirror games on one core:
 | Six of | Before (M5 step 1) | With the table |
 |---|---|---|
 | Step 1 champion (104.2 rounds, 22 draws) | 0.3 games/s | **2.5 games/s** |
-| New champion (93.0 rounds, 2 draws) | | 1.8 games/s |
+| Step 2 champion, hand-set (93.0 rounds, 2 draws) | | 1.8 games/s |
+| Evolved champion, M5 step 3 (128.5 rounds, 50 draws) | | 1.5 games/s |
 
 The new champion weighs more features and more candidate moves (card grabs,
 move-in sizes), so it's slower per move; the exact tables now take about
 5% of its time, and the rest is feature scoring spread over many
 functions. At 6 workers the sparring tables play 23 games a second (3.7 in
 step 1) and games against GreedyBots 95 to 109 (59).
+
+The evolved champion (M5 step 3, measured 2026-12-09) plays its mirror more
+slowly per game, because 42% of those games run to the 200-round draw, but
+faster per round (193 rounds a second against 167), because it attacks less:
+246 microseconds a move. At 6 workers its strong tables play 8.5 to 10.5
+games a second, and its games against GreedyBots 76.
 
 **Long stalemates.** In a 200-round stalemate the stacks reach thousands of
 troops, and the exact odds table for every battle a bot weighs up used to

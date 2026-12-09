@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from bots.features import FEATURE_NAMES
-from bots.heuristic_bot import DEFAULT, check_weights, weights_from_json, weights_to_json
+from bots.heuristic_bot import DEFAULT_M5S2, check_weights, weights_from_json, weights_to_json
 from eval.league import SPARRING, seat_names
 from training import evolve as ev
 
@@ -21,7 +21,7 @@ def test_weights_survive_a_round_trip_between_the_vector_and_json():
         weights = ev.from_vector(x)
         assert np.array_equal(ev.to_vector(weights_from_json(weights_to_json(weights))), x)
         assert np.array_equal(ev.to_vector(weights), x)
-    start = check_weights(DEFAULT)
+    start = check_weights(DEFAULT_M5S2)
     assert ev.decode(np.zeros(len(FEATURE_NAMES)), start) == start
     z = rng.normal(size=len(FEATURE_NAMES))
     assert np.allclose(ev.encode(ev.decode(z, start), start), z)
@@ -30,14 +30,14 @@ def test_weights_survive_a_round_trip_between_the_vector_and_json():
 
 
 def test_a_step_moves_each_weight_by_its_own_size():
-    start = check_weights(DEFAULT)
+    start = check_weights(DEFAULT_M5S2)
     s = ev.scales(start)
     i, j = FEATURE_NAMES.index("expected_losses"), FEATURE_NAMES.index("continent_income")
-    assert s[i] == abs(DEFAULT["expected_losses"]) and s[j] == ev.MIN_SCALE
+    assert s[i] == abs(DEFAULT_M5S2["expected_losses"]) and s[j] == ev.MIN_SCALE
 
 
 def test_held_out_games_are_seated_as_the_league_seats_them():
-    jobs = ev.heldout_jobs(DEFAULT, seeds=3, greedy_seeds=1, rules=None)
+    jobs = ev.heldout_jobs(DEFAULT_M5S2, seeds=3, greedy_seeds=1, rules=None)
     assert len(jobs) == 3 * 6 + 6
     for key, weights, seat, seed, others, _ in jobs:
         if key[0] != "sparring":
