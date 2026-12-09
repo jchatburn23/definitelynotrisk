@@ -729,6 +729,40 @@ What it shows:
 These runs took 7 minutes 17 seconds on 6 worker processes (and one core
 for the mirrors).
 
+### Evolving the champion (M5 step 2)
+
+`training/evolve.py` searches over all 68 weights with CMA-ES (the `cma`
+package, used only in training), starting from the hand-set weights. Each
+generation, 16 candidate weight sets each play the same 576 games, so
+differences between them aren't the luck of the deal: half at the sparring
+tables, a quarter against five copies of the current best, an eighth
+against a hall of fame of earlier bests (and the step 1 champion), and an
+eighth against five GreedyBots. A candidate's fitness is its average
+placement score. A generation takes about 10 to 11 minutes on 6 worker
+processes.
+
+Every 3 generations the current best plays tables it never trains on
+(seeds from 0: the sparring tables as `eval/league.py --candidate`, and
+five GreedyBots), and `progress.svg` is redrawn. The run saves a
+checkpoint after every generation, so it can carry on exactly where it
+stopped.
+
+```bash
+python scripts/build_odds.py                          # once: the odds table makes games 8 times faster
+mkdir -p runs/evolve-overnight
+nohup caffeinate -i -s python training/evolve.py --name overnight --hours 6 > runs/evolve-overnight/log.txt 2>&1 &
+tail -f runs/evolve-overnight/log.txt                 # a line per generation and per held-out check
+touch runs/evolve-overnight/STOP                      # stop after the generation in hand (and write SUMMARY.md)
+python training/evolve.py --name overnight --resume   # carry on after a stop or a crash (--hours 8 for more time)
+```
+
+When it stops (after `--hours`, or a `STOP` file), it measures the final
+weights on the held-out tables and writes `SUMMARY.md` and
+`best-weights.json` in `runs/evolve-<name>/`: the held-out scores of every
+check, the weights that changed most, and the best weights in the same
+format as `models/personalities/`. Nothing it finds becomes the champion
+until I've checked it on fresh seeds.
+
 ## How it's organised
 
 | Folder | What's in it |

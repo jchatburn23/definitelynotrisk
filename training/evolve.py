@@ -70,7 +70,7 @@ pool for the whole run; each loads the precomputed odds table
 
     python training/evolve.py --name overnight --hours 6
     python training/evolve.py --name overnight --resume
-    python training/evolve.py --name pilot --popsize 4 --games 24 --generations 2 --heldout-every 1 --heldout-seeds 2
+    python training/evolve.py --name pilot --popsize 8 --games 96 --generations 2 --heldout-every 1 --heldout-seeds 14 --heldout-greedy-seeds 14
 """
 
 from __future__ import annotations
@@ -281,9 +281,13 @@ def default_config(name: str, **changes) -> dict:
     config = {
         "name": name,
         "seed": 20261209,
+        # Chosen from a pilot (CLAUDE.md decisions log, 2026-12-09): 16 is
+        # CMA-ES's own default for 68 weights (4 + 3 ln n); 16 x 576 games
+        # play in about 10-11 minutes on 6 workers; at step size 0.3 the
+        # pilot's candidates mostly broke the bot.
         "popsize": 16,
-        "games": 480,
-        "sigma": 0.3,
+        "games": 576,
+        "sigma": 0.2,
         "hours": 6.0,
         "generations": None,
         "heldout_every": 3,
@@ -711,8 +715,8 @@ def main() -> None:
     parser.add_argument("--hours", type=float, help="stop after this many hours in all (default 6)")
     parser.add_argument("--generations", type=int, help="or stop after this many generations")
     parser.add_argument("--popsize", type=int, help="candidates per generation (default 16)")
-    parser.add_argument("--games", type=int, help="games per candidate per generation (default 480)")
-    parser.add_argument("--sigma", type=float, help="starting step size (default 0.3)")
+    parser.add_argument("--games", type=int, help="games per candidate per generation, best a multiple of 48 (default 576)")
+    parser.add_argument("--sigma", type=float, help="starting step size (default 0.2)")
     parser.add_argument("--seed", type=int, help="the search's random seed")
     parser.add_argument("--heldout-every", type=int, help="generations between held-out checks (default 3)")
     parser.add_argument("--heldout-seeds", type=int, help="held-out sparring seeds (default 112)")
