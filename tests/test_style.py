@@ -204,3 +204,53 @@ def test_optional_trades_waits_and_trades_paying_10():
     assert (c["optional_trades"], c["waited"], c["trades"], c["trades_paying_10"]) == (2, 1, 2, 1)
     s = style_summary([{"style": c, "position": 1, "rounds": 1, "draw": False}])
     assert s["waited_share"] == 0.5 and s["trades_paying_10_share"] == 0.5 and s["missed_kills_per_game"] == 0
+
+
+# ---- M5 step 2: cards, move-ins, stacks and Asia -------------------------------------------
+
+
+def test_turns_with_a_card_and_big_move_ins_after_a_full_blitz():
+    rng, style = np.random.default_rng(0), StyleStats(3)
+    state = board({"siam": 40}, {"indonesia": (2, 1), "india": (2, 1), "new_guinea": (2, 1)}, rules=THREE)
+    # A card grab: 3 of the 39 troops, moving in the fewest. Not a big move-in.
+    state = watched_step(state, Attack(T["siam"], T["india"], commit=3), rng, style)
+    assert state.owners[T["india"]] == 0
+    state = watched_step(state, MoveIn(state.pending_move_in[2]), rng, style)
+    # A blitz with every troop, then moving most of them in: a big move-in.
+    state = watched_step(state, Attack(T["siam"], T["indonesia"]), rng, style)
+    most = int(state.armies[T["siam"]]) - 1
+    assert most >= 20
+    state = watched_step(state, MoveIn(most), rng, style)
+    state = end_turn(state, rng, style)  # player 0 captured: a card
+    state = pass_turn(state, rng, style)  # player 1 didn't
+    c0, c1 = style.result()[0], style.result()[1]
+    assert (c0["turns"], c0["card_turns"]) == (1, 1) and (c1["turns"], c1["card_turns"]) == (1, 0)
+    assert (c0["big_move_ins"], c0["big_move_ins_most"], c0["big_move_ins_half"]) == (1, 1, 0)
+    assert c0["big_moved_share"] == pytest.approx(1.0)
+    s = style_summary([{"style": c0, "position": 1, "rounds": 1, "draw": False}])
+    assert s["card_turn_share"] == 1.0 and s["big_move_in_most_share"] == 1.0 and s["big_move_in_half_share"] == 0.0
+
+
+def test_moving_about_half_in_counts_as_half():
+    rng, style = np.random.default_rng(0), StyleStats(3)
+    state = board({"siam": 41}, {"indonesia": (2, 1)}, rules=THREE)
+    state = watched_step(state, Attack(T["siam"], T["indonesia"]), rng, style)
+    most = int(state.armies[T["siam"]]) - 1
+    state = watched_step(state, MoveIn(most // 2), rng, style)
+    c = style.counts[0]
+    assert (c["big_move_ins"], c["big_move_ins_most"], c["big_move_ins_half"]) == (1, 0, 1)
+
+
+def test_small_front_line_stacks_and_rounds_holding_asia():
+    rng, style = np.random.default_rng(0), StyleStats(3)
+    # Siam 40 is big; China 3 and India 5 are small (under max(6, a tenth of
+    # 48)); Japan 1 doesn't count (a single army).
+    state = board({"siam": 40, "china": 3, "india": 5, "japan": 1}, {"indonesia": (2, 1)}, rules=THREE)
+    state = end_turn(state, rng, style)
+    c = style.counts[0]
+    assert (c["front_stacks"], c["small_stacks"], c["asia_turns"]) == (3, 2, 0)
+    asia = ("ural", "siberia", "yakutsk", "kamchatka", "irkutsk", "mongolia", "japan", "afghanistan", "china", "middle_east", "india", "siam")
+    style = StyleStats(3)
+    state = board({t: 3 for t in asia}, {"indonesia": (2, 1)}, rules=THREE)
+    state = end_turn(state, rng, style)
+    assert style.counts[0]["asia_turns"] == 1 and style.counts[0]["continent_turns"] == 1

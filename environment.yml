@@ -10,3 +10,6 @@ dependencies:
   - python=3.12
   - numpy
   - pytest
+  # Training only (training/evolve.py): never imported by engine/ or bots/,
+  # which ship to the browser and stay Python and numpy only.
+  - cma=4.0.0

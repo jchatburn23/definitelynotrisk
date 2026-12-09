@@ -56,15 +56,18 @@ def moves(seed, kinds="hhhhhh", rules=RuleSet()):
         state = after
 
 
+# Capped at 60 rounds: six champions can stall for 200 rounds with stacks in
+# the thousands, which takes minutes a game without the precomputed odds
+# table, and 60 rounds see every phase many times over.
 GAMES = [
-    (0, "hhhhhh", RuleSet()),
-    (1, "hgrhgr", RuleSet()),
-    (2, "hhhhhh", RuleSet(fortify_mode="adjacent")),
-    (3, "hhhhhh", RuleSet(dice_mode="true_random")),
-    (4, "hhhhhh", RuleSet(card_mode="progressive", territory_card_bonus=False)),
-    (5, "hhh", RuleSet(num_players=3)),
-    (6, "hh", RuleSet(num_players=2)),
-    (7, "hgggg", RuleSet(num_players=5, card_mode="none")),
+    (0, "hhhhhh", RuleSet(max_rounds=60)),
+    (1, "hgrhgr", RuleSet(max_rounds=60)),
+    (2, "hhhhhh", RuleSet(fortify_mode="adjacent", max_rounds=60)),
+    (3, "hhhhhh", RuleSet(dice_mode="true_random", max_rounds=60)),
+    (4, "hhhhhh", RuleSet(card_mode="progressive", territory_card_bonus=False, max_rounds=60)),
+    (5, "hhh", RuleSet(num_players=3, max_rounds=60)),
+    (6, "hh", RuleSet(num_players=2, max_rounds=60)),
+    (7, "hgggg", RuleSet(num_players=5, card_mode="none", max_rounds=60)),
 ]
 
 
@@ -157,7 +160,10 @@ def test_default_attacks_a_runaway_leader_when_the_odds_are_the_same(leader, tar
     assert territories[leader] == 12 == 2 * max(territories[p] for p in range(6) if p != leader)
     assert board_stats(state.owners.tolist(), state.armies.tolist(), 6).leader == leader
     bot = HeuristicBot(DEFAULT, np.random.default_rng(0))
-    assert bot.choose_action(state) == target
+    action = bot.choose_action(state)
+    # The champion attacks the leader; since M5 step 2 it may send only the
+    # troops a card grab needs.
+    assert isinstance(action, Attack) and (action.source, action.target) == (target.source, target.target)
     reasons = bot.explain(top=len(FEATURE_NAMES))["reasons"]
     assert sum(r["contribution"] for r in reasons if r["feature"] in LEADER_FEATURES) > 0.3
 

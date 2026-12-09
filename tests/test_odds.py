@@ -66,3 +66,80 @@ def test_lopsided_battles_keep_the_real_stack():
     win, lost, killed, survivors = blitz_stats(3700, 5, "balanced")
     assert win == 1.0 and killed == 5.0
     assert survivors == pytest.approx(3700 - lost, abs=0.5)
+
+
+# ---- The precomputed table (M5 step 2) ----------------------------------------------------
+
+import numpy as np  # noqa: E402
+
+from bots import odds  # noqa: E402
+
+
+def test_the_grid_lists_every_size_odds_size_gives_in_order():
+    sizes = odds.grid_sizes(5000)
+    assert sizes[:255] == list(range(1, 256))
+    assert sizes == sorted(set(sizes))
+    assert {odds_size(n) for n in range(1, 5000) if odds_size(n) <= 5000} <= set(sizes)
+    assert all(odds.grid_index(s) == i for i, s in enumerate(sizes))
+    assert len(odds.grid_sizes()) == 255 + 64 * 4  # up to TABLE_MAX, 4,064
+    assert odds.grid_sizes()[-1] == odds.TABLE_MAX
+
+
+@pytest.fixture
+def no_table():
+    odds.unload_tables()
+    yield
+    odds.unload_tables()
+
+
+def test_a_table_holds_exactly_what_blitz_stats_works_out(tmp_path, no_table):
+    sizes = odds.grid_sizes(30)
+    stats = np.stack([odds.compute_row(a, sizes, "balanced") for a in sizes])
+    worked_out = {(a, d): blitz_stats(a, d, "balanced") for a in sizes for d in sizes}
+    path = tmp_path / "small.npz"
+    odds.save_table(path, "balanced", stats, 30)
+    assert odds.load_table(path) == "balanced" and odds.table_loaded("balanced")
+    assert not odds.table_loaded("true_random")
+    for (a, d), expected in worked_out.items():
+        assert blitz_stats(a, d, "balanced") == expected  # bit for bit
+        assert win_chance(a, d, "balanced") == expected[0]
+    # Beyond the table, the odds are worked out as before.
+    assert blitz_stats(40, 31, "balanced") == exact_stats(40, 31, "balanced")
+
+
+def test_a_table_answers_only_for_sizes_on_its_grid(tmp_path, no_table):
+    # A made-up table, so a lookup in it is easy to spot: every entry -1.
+    largest = 270
+    n = len(odds.grid_sizes(largest))
+    path = tmp_path / "marked.npz"
+    odds.save_table(path, "balanced", np.full((n, n, 4), -1.0), largest)
+    odds.load_table(path)
+    assert odds._exact_stats(260, 3, "balanced") == (-1.0, -1.0, -1.0, -1.0)  # 260 is on the grid
+    assert odds._exact_stats(261, 3, "balanced")[0] == pytest.approx(1.0)  # 261 isn't: worked out
+    assert odds._exact_stats(300, 3, "balanced")[0] == pytest.approx(1.0)  # beyond the table
+    odds.unload_tables()
+    assert odds._exact_stats(260, 3, "balanced")[0] == pytest.approx(1.0)
+
+
+def test_a_table_file_must_be_one(tmp_path, no_table):
+    path = tmp_path / "wrong.npz"
+    np.savez(path, format=np.array("something else"), version=np.array(1))
+    with pytest.raises(ValueError):
+        odds.load_table(path)
+    with pytest.raises(ValueError):
+        odds.save_table(tmp_path / "x.npz", "balanced", np.zeros((3, 3, 4)), 30)
+
+
+def test_the_built_table_matches_worked_out_odds(no_table):
+    """If scripts/build_odds.py has been run, spot-check its file."""
+    from eval.tournament import ODDS_TABLE
+
+    if not ODDS_TABLE.exists():
+        pytest.skip("no precomputed table (scripts/build_odds.py)")
+    sizes = odds.grid_sizes()
+    rng = np.random.default_rng(0)
+    pairs = [(int(sizes[i]), int(sizes[j])) for i, j in rng.integers(0, 400, size=(40, 2))]  # sizes up to ~1,700
+    expected = {p: blitz_stats(*p, "balanced") for p in pairs}
+    odds.load_table(ODDS_TABLE)
+    for p in pairs:
+        assert blitz_stats(*p, "balanced") == expected[p], p

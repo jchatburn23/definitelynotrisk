@@ -50,6 +50,7 @@ Python and numpy only, so it can run in the browser.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import NamedTuple
 
 from bots.deck import deck_size, forced_trade_armies, next_card_odds, symbol_counts, ten_or_wild_chance
@@ -58,6 +59,7 @@ from bots.odds import blitz_stats
 from engine.cards import MUST_TRADE_AT, ONE_OF_EACH_VALUE, fixed_value, is_wild
 from engine.game import trade_value
 from engine.map_classic import (
+    BORDERS,
     CONTINENT_BONUS,
     CONTINENT_TERRITORIES,
     NEIGHBOURS,
@@ -126,6 +128,27 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("join_in", "relations", "attack: W x how much the others have attacked the defender lately (4 attacks = 1), if the defender is the leader"),
     ("bonus_truce", "relations", "attack: W x how long the defender has left my continent bonus alone while able to break it (turns / 4, at most 1), if it breaks their bonus: tit-for-tat on bonuses"),
     ("kingmaking", "relations", "attack: W x the leader's gap, if it knocks out a player who isn't the leader, I'm not the leader, and the cards don't pay a trade straight away"),
+    # M5 step 2: how strong players play (CLAUDE.md section 6). Board
+    ("continent_hold", "board", "attack: W x how much taking it raises my continent progress, each continent counted by HOLD_VALUE: what it earns (bonus + territories / 3) over how hard it is to hold (entry territories x territories / 4), so Australia 1, South America 0.5, North America 0.36, Africa 0.33, Europe 0.31, Asia 0.22"),
+    ("armies_lost", "board", "attack: expected attacking troops lost, in armies, counting at most 10 (/ 10): so a small cost, a card grab's say, can be weighed against a card's worth (about 2.5 to 3 armies) even when my stacks are big and expected_losses (a share of all my troops) hardly sees it"),
+    ("card_grab", "board", "attack: W for a card grab: before my first capture of the turn, a blitz with the fewest troops that give a 90% chance (from any of my territories), then moving in the fewest"),
+    ("moved_share", "board", "move in: the share of the troops that could move in that do (0 the fewest, 1 all but one): big stacks win, small stacks bleed"),
+    ("guard_left", "board", "move in: how much the troops left behind cut the chance that the strongest enemy stack next to the source takes it, if the source is in a continent I hold or am building"),
+    ("second_push", "board", "move in: the lower of the two territories' best blitz chances on an enemy next to them afterwards (0 if either has none): attacking in two directions at once"),
+    ("chokepoint", "board", "place, move in, fortify: change in my armies on the entry territories of continents I hold whole that border an enemy, as a share of my troops: big stacks on the chokepoints that guard my bonuses"),
+    ("trusted_border", "board", "place, move in, fortify: change in my armies on territories whose only enemy neighbours are truce partners, x the weakest of those truces (quiet turns / 8), as a share of my troops: thin borders facing players I trust"),
+    ("small_stacks", "board", "place, move in, fortify: change in how many of my front-line territories hold a small stack (from 2 armies up to a tenth of my troops, at least 6), / 4: small stacks bleed"),
+    # Balance of power, survival and the trap
+    ("runaway_target", "balance", "attack: W x how far the defender out-earns the table: its runaway excess, from its shares of income (plus half the bonus of each continent it holds all but one territory of) and troops against a fair share for the players left, beyond a slack that grows with the players left (0 up to the slack, 1 at twice it)"),
+    ("cuts_runaway", "balance", "attack: W x the defender's runaway excess x how much the capture cuts its income (a bonus broken, or one it nearly holds put further off), / 7"),
+    ("truce_runaway", "balance", "attack: my truce with the defender (quiet turns / 8) x its runaway excess: a truce is worth keeping only while the partner isn't pulling clearly ahead"),
+    ("outearns_table", "balance", "attack: W x how much the capture raises my own runaway excess: clearly out-earning everyone makes me the table's target (taking Asia, say)"),
+    ("early_fight", "balance", "attack: how early it is (1 in round 1, falling to 0 by round 11), if the target isn't in a continent I'm building (half mine or more, or my best by HOLD_VALUE): early on, grab a bonus and avoid fights"),
+    ("death_risk", "balance", "attack: change in my risk of being knocked out from the troops I expect to lose: (the strongest neighbour's troops and income / mine - 1) / 4, from 0 to 1"),
+    ("trap_grind", "balance", "attack: how weak the defender is (1 - its share / a fair share) x how willing a partner looks: an opponent near my strength whose border with me is quiet and who has been attacking the defender. Not x W: bleeding the weak player counts too"),
+    ("trap_betray", "balance", "attack: how much the defender looks like a partner in a trap (near my strength, a quiet border with me) x how weak the weakest player bordering us both is: don't break the trap"),
+    ("kill_strength", "knockout", "attack: kill_chance x how strong the knockout leaves me against the strongest player left: (my troops - its cost + the armies its cards pay) / (their troops + income) - 1, from -1 to 1"),
+    ("trade_below_ten", "cards", "trade: (10 - what the set pays) / 10 when the trade is optional (fewer than 5 cards): trade only 10s unless forced"),
 )
 
 FEATURE_NAMES: tuple[str, ...] = tuple(f[0] for f in FEATURES)
@@ -144,18 +167,34 @@ NUM_FEATURES = len(FEATURES)
     KNOCKOUT, KNOCKOUT_CARDS, PREY, MY_KNOCKOUT_RISK, LEAVES_PREY, KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN,
     THIN_AFTER, BONUS_BREAKS, BECOMES_LEADER, BONUS_RETALIATION,
     TRUCE_PARTNER, HIT_BACK, GRUDGE, ONGOING_WAR, JOIN_IN, BONUS_TRUCE, KINGMAKING,
-) = range(NUM_FEATURES)  # fmt: skip
+) = range(INDEX["continent_hold"])  # fmt: skip
+(
+    CONTINENT_HOLD, ARMIES_LOST, CARD_GRAB, MOVED_SHARE, GUARD_LEFT, SECOND_PUSH, CHOKEPOINT, TRUSTED_BORDER,
+    SMALL_STACKS, RUNAWAY_TARGET, CUTS_RUNAWAY, TRUCE_RUNAWAY, OUTEARNS_TABLE, EARLY_FIGHT, DEATH_RISK,
+    TRAP_GRIND, TRAP_BETRAY, KILL_STRENGTH, TRADE_BELOW_TEN,
+) = range(KINGMAKING + 1, NUM_FEATURES)  # fmt: skip
 assert FEATURE_NAMES[KINGMAKING] == "kingmaking" and FEATURE_NAMES[STACK] == "stack"
 assert FEATURE_NAMES[LEAVES_PREY] == "leaves_prey" and FEATURE_NAMES[BONUS_TRUCE] == "bonus_truce"
 assert FEATURE_NAMES[WAIT_FOR_TEN] == "wait_for_ten" and FEATURE_NAMES[KILL_CHAIN] == "kill_chain"
+assert FEATURE_NAMES[CONTINENT_HOLD] == "continent_hold" and FEATURE_NAMES[TRADE_BELOW_TEN] == "trade_below_ten"
 
-#: The features added in M5 step 1 (trade or wait, the knockout planner).
-#: They cost time to work out, so a bot whose weight for one is 0 skips it
-#: (``Context(skip=...)``): bots without them play exactly as before.
+#: The features added in M5 step 2 (how strong players play): every one
+#: from ``continent_hold`` on. A bot that gives any of them a weight also
+#: gets the M5 step 2 candidate moves (bots/heuristic_bot.py: card grabs and
+#: more move-in amounts).
+M5S2: frozenset[int] = frozenset(range(CONTINENT_HOLD, NUM_FEATURES))
+
+#: The features added in M5 step 1 (trade or wait, the knockout planner) and
+#: step 2. They cost time to work out, so a bot whose weight for one is 0
+#: skips it (``Context(skip=...)``): bots without them play exactly as before.
 SKIPPABLE: frozenset[int] = frozenset(
     {WAIT_FOR_TEN, FORCED_NEXT_TURN, TRADE_DEFENDS, TRADE_KNOCKOUT, KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN}
-)
-_KILL = frozenset({KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN})
+) | M5S2
+_KILL = frozenset({KILL_CHANCE, KILL_CARDS, KILL_ARMIES, KILL_CHAIN, KILL_STRENGTH})
+#: The balance-of-power features that need ``Context.balance``.
+_BALANCE = frozenset({RUNAWAY_TARGET, CUTS_RUNAWAY, TRUCE_RUNAWAY, OUTEARNS_TABLE, TRAP_GRIND, TRAP_BETRAY})
+#: The stack features of placing, moving in and fortifying.
+_STACKS = frozenset({CHOKEPOINT, TRUSTED_BORDER, SMALL_STACKS})
 
 #: Quiet turns for a full-strength truce_partner (bots/memory.py counts them).
 TRUCE_FULL = 8
@@ -186,6 +225,101 @@ CONTINENT_VALUE: tuple[float, ...] = tuple(v / max(_PER_ENTRY) for v in _PER_ENT
 #: How much each continent pays: its bonus / 7, so Asia is 1, North America
 #: and Europe 0.71, Africa 0.43, South America and Australia 0.29.
 INCOME_VALUE: tuple[float, ...] = tuple(b / 7 for b in _BONUS)
+
+#: Territories of each continent that border another continent: the ones
+#: that guard it (its chokepoints).
+ENTRY_TERRITORIES: tuple[frozenset, ...] = tuple(
+    frozenset(t for t in CONTINENT_TERRITORIES[c] if any(_CONTINENT_OF[n] != c for n in NEIGHBOURS[t]))
+    for c in range(NUM_CONTINENTS)
+)
+
+#: How much each continent is worth holding, counting the territories it
+#: brings as well as its bonus, against how hard it is to hold (M5 step 2):
+#: (bonus + territories / 3) / (entry territories x territories / 4), scaled
+#: so the best is 1. Australia 1, South America 0.5, North America 0.36,
+#: Africa 0.33, Europe 0.31, Asia 0.22: twelve territories and five ways in
+#: make Asia very hard to take and hold, and a table never lets anyone
+#: settle there.
+_HOLD = [(_BONUS[c] + _SIZE[c] / 3) / (len(ENTRY_TERRITORIES[c]) * _SIZE[c] / 4) for c in range(NUM_CONTINENTS)]
+HOLD_VALUE: tuple[float, ...] = tuple(v / max(_HOLD) for v in _HOLD)
+
+# ---- Balance of power (M5 step 2) -------------------------------------------------------
+
+#: The slack before a player counts as out-earning the table grows by this
+#: much for every other player still in: a player must hold more than
+#: 1 + SLACK x (players left - 1) fair shares (1.75 with six players left,
+#: 1.6 with five, 1.3 with three, 1.15 in a 1v1). The more players are left,
+#: the bigger the gap must be before it matters.
+SLACK = 0.15
+#: Rounds over which "early in the game" fades from 1 to 0.
+EARLY_ROUNDS = 10
+#: A partner in a trap is within this ratio of my strength (both ways).
+PARITY = 2 / 3
+#: armies_lost counts at most this many armies.
+ARMIES_LOST_MOST = 10
+#: Card grabs: the fewest troops with at least this blitz chance.
+GRAB_CHANCE = 0.9
+#: Card grabs are only for targets that need at most this many troops.
+GRAB_MOST = 12
+#: Move-in amounts sized for an attack from either territory next aim for
+#: this blitz chance, and a guard left behind for at most this chance of
+#: the source being taken.
+PUSH_CHANCE = 0.8
+GUARD_CHANCE = 0.3
+#: A front-line stack is small from 2 armies up to max(SMALL_LEAST, a
+#: SMALL_SHARE of my troops).
+SMALL_LEAST = 6
+SMALL_SHARE = 0.1
+
+
+def runaway_threshold(players_left: int) -> float:
+    """How many fair shares a player must hold before they count as
+    out-earning the table (``SLACK``)."""
+    return 1 + SLACK * (max(players_left, 2) - 1)
+
+
+def runaway_excess(ratio: float, players_left: int) -> float:
+    """How far a player holding ``ratio`` fair shares is beyond the slack:
+    0 up to it, 1 at twice it."""
+    threshold = runaway_threshold(players_left)
+    return min(1.0, max(0.0, ratio - threshold) / threshold)
+
+
+def potential_income(territories: int, counts) -> float:
+    """What a player earns at the start of a turn (``max(3, territories //
+    3)`` plus whole continents' bonuses), plus half the bonus of every
+    continent they hold all but one territory of. ``counts[c]`` is how many
+    territories of continent ``c`` they hold."""
+    if territories <= 0:
+        return 0.0
+    income = float(max(3, territories // 3))
+    for c in range(NUM_CONTINENTS):
+        if counts[c] == _SIZE[c]:
+            income += _BONUS[c]
+        elif counts[c] == _SIZE[c] - 1:
+            income += _BONUS[c] / 2
+    return income
+
+
+def min_attackers(defenders: int, chance: float, mode: str) -> int:
+    """The fewest attacking troops whose blitz takes ``defenders`` with at
+    least ``chance`` (a binary search: more attackers never do worse)."""
+    return _min_attackers(int(defenders), float(chance), mode)
+
+
+@lru_cache(maxsize=1 << 14)
+def _min_attackers(defenders: int, chance: float, mode: str) -> int:
+    hi = 2 * defenders + 8
+    while blitz_stats(hi, defenders, mode)[0] < chance:
+        hi *= 2
+    lo = 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if blitz_stats(mid, defenders, mode)[0] >= chance:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
 
 
 def continent_progress(owners, player: int, value=CONTINENT_VALUE) -> float:
@@ -383,6 +517,16 @@ class Context:
         self._defends: dict[int, float] = {}
         self._knockout_gain: dict[int, float] = {}
         self._ten: float | None = None
+        # M5 step 2, worked out when first needed.
+        self._balance: tuple | None = None
+        self._borders: list | None = None
+        self._home: frozenset | None = None
+        self._strike: float | None = None
+        self._choke: dict[int, bool] = {}
+        self._trust: dict[int, float] = {}
+        self._small_at: float | None = None
+        self._outearns: dict[int, tuple[float, float]] = {}
+        self._best_win: dict[tuple[int, int], float] = {}
 
     # -- Small facts --
 
@@ -509,6 +653,202 @@ class Context:
         now = self.contain_now
         return self.dominance * (min(1.0, (now + change) / a) - min(1.0, now / a))
 
+    # -- Balance of power, survival and the trap (M5 step 2) --
+
+    @property
+    def balance(self) -> tuple:
+        """``(counts, potential, power, ratio, excess, left, total
+        potential, total troops)``, by player: territories held in each
+        continent, ``potential_income``, power (the average of their shares
+        of potential income and of troops), power x players left (1 is a
+        fair share) and ``runaway_excess``; then how many players are left."""
+        if self._balance is None:
+            owners, n, stats = self.owners, self.state.num_players, self.stats
+            counts = [[0] * NUM_CONTINENTS for _ in range(n)]
+            for t in _TERRITORIES:
+                counts[owners[t]][_CONTINENT_OF[t]] += 1
+            potential = [potential_income(stats.territories[p], counts[p]) for p in range(n)]
+            total = sum(potential) or 1.0
+            troops = sum(stats.troops) or 1
+            left = sum(1 for k in stats.territories if k)
+            power = [
+                (potential[p] / total + stats.troops[p] / troops) / 2 if stats.territories[p] else 0.0 for p in range(n)
+            ]
+            ratio = [x * left for x in power]
+            excess = [runaway_excess(r, left) if stats.territories[p] else 0.0 for p, r in enumerate(ratio)]
+            self._balance = (counts, potential, power, ratio, excess, left, total, troops)
+        return self._balance
+
+    def borders(self, a: int, b: int) -> bool:
+        """Do players ``a`` and ``b`` share a border?"""
+        if self._borders is None:
+            n, owners = self.state.num_players, self.owners
+            touching = [[False] * n for _ in range(n)]
+            for x, y in BORDERS:
+                ox, oy = owners[x], owners[y]
+                if ox != oy:
+                    touching[ox][oy] = touching[oy][ox] = True
+            self._borders = touching
+        return self._borders[a][b]
+
+    def outearns(self, n: int) -> tuple[float, float]:
+        """``(change in my runaway excess, cut in the defender's potential
+        income)`` if I take enemy territory ``n`` (troops as they are)."""
+        got = self._outearns.get(n)
+        if got is None:
+            counts, potential, power, ratio, excess, left, total, troops = self.balance
+            me, d, stats = self.me, self.owners[n], self.stats
+            c = _CONTINENT_OF[n]
+            mine, theirs = list(counts[me]), list(counts[d])
+            mine[c] += 1
+            theirs[c] -= 1
+            my_after = potential_income(stats.territories[me] + 1, mine)
+            their_after = potential_income(stats.territories[d] - 1, theirs)
+            new_total = total - potential[me] - potential[d] + my_after + their_after
+            left_after = left - (stats.territories[d] == 1)
+            my_power = (my_after / new_total + stats.troops[me] / troops) / 2
+            got = (runaway_excess(my_power * left_after, left_after) - excess[me], potential[d] - their_after)
+            self._outearns[n] = got
+        return got
+
+    def parity(self, p: int) -> float:
+        """How close player ``p`` is to my strength: 0 when either has less
+        than ``PARITY`` of the other's power, 1 when level."""
+        power = self.balance[2]
+        a, b = power[self.me], power[p]
+        if a <= 0 or b <= 0:
+            return 0.0
+        return max(0.0, (min(a, b) / max(a, b) - PARITY) / (1 - PARITY))
+
+    def weakness(self, p: int) -> float:
+        """How far player ``p`` is below a fair share: 1 - their power x
+        players left, at least 0."""
+        return max(0.0, 1 - self.balance[3][p]) if self.stats.territories[p] else 0.0
+
+    def trap_grind(self, d: int) -> float:
+        """How weak ``d`` is x how willing a partner looks: an opponent near
+        my strength, with a quiet border with me, bordering ``d`` and
+        attacking them lately (memory)."""
+        weak = self.weakness(d)
+        if not weak or self.memory is None:
+            return 0.0
+        attacks = self.memory.attacks
+        best = 0.0
+        for p in self.opponents:
+            if p != d and self.truce[p] and self.borders(p, d):
+                willing = self.parity(p) * self.truce[p] * min(1.0, attacks[p][d] / 2)
+                if willing > best:
+                    best = willing
+        return weak * best
+
+    def trap_betray(self, d: int) -> float:
+        """How much ``d`` looks like my partner in a trap (near my strength,
+        a quiet border with me) x the weakness of the weakest player
+        bordering us both."""
+        partner = self.parity(d) * self.truce[d]
+        if not partner:
+            return 0.0
+        weak = max(
+            (self.weakness(w) for w in self.opponents if w != d and self.borders(w, d) and self.borders(w, self.me)),
+            default=0.0,
+        )
+        return partner * weak
+
+    @property
+    def home(self) -> frozenset:
+        """Continents I hold or am building: half mine or more, and my best
+        by ``HOLD_VALUE`` x the share I hold."""
+        if self._home is None:
+            count = self.my_count
+            home = {c for c in range(NUM_CONTINENTS) if count[c] * 2 >= _SIZE[c]}
+            home.add(max(range(NUM_CONTINENTS), key=lambda c: (HOLD_VALUE[c] * count[c] / _SIZE[c], -c)))
+            self._home = frozenset(home)
+        return self._home
+
+    def earliness(self) -> float:
+        """1 in round 1, falling to 0 by round ``EARLY_ROUNDS + 1``."""
+        return max(0.0, 1 - (self.state.round - 1) / EARLY_ROUNDS)
+
+    def death_risk(self, troops: float) -> float:
+        """My risk of being knocked out holding ``troops``: (the strongest
+        neighbour's troops and income / mine - 1) / 4, from 0 to 1."""
+        if self._strike is None:
+            stats, me = self.stats, self.me
+            self._strike = max(
+                (stats.troops[p] + stats.income[p] for p in self.opponents if self.borders(p, me)), default=0
+            )
+        if self._strike <= 0:
+            return 0.0
+        return min(1.0, max(0.0, (self._strike / max(troops, 1) - 1) / 4))
+
+    # -- Stacks (M5 step 2) --
+
+    def chokepoint(self, t: int) -> bool:
+        """Is ``t`` an entry territory of a continent I hold whole, facing an enemy?"""
+        got = self._choke.get(t)
+        if got is None:
+            c = _CONTINENT_OF[t]
+            got = self.stats.continent_owner[c] == self.me and t in ENTRY_TERRITORIES[c] and self.enemy_adjacent(t) > 0
+            self._choke[t] = got
+        return got
+
+    def trust(self, t: int) -> float:
+        """For my territory ``t`` facing enemies that are all truce partners,
+        the weakest of those truces; else 0."""
+        got = self._trust.get(t)
+        if got is None:
+            owners, me = self.owners, self.me
+            got = 0.0
+            enemies = {owners[x] for x in NEIGHBOURS[t] if owners[x] != me}
+            if enemies:
+                got = min(self.truce[q] for q in enemies)
+            self._trust[t] = got
+        return got
+
+    def small(self, t: int, armies: int) -> int:
+        """1 if my territory ``t`` is on the front line holding a small
+        stack of ``armies``, else 0."""
+        if self._small_at is None:
+            self._small_at = max(SMALL_LEAST, SMALL_SHARE * self.my_troops)
+        return int(2 <= armies < self._small_at and self.enemy_adjacent(t) > 0)
+
+    def stack_terms(self, changes) -> list:
+        """chokepoint, trusted_border and small_stacks for ``changes``:
+        ``(territory, armies before, armies after)`` triples."""
+        skip = self.skip
+        choke = trusted = small = 0.0
+        for t, before, after in changes:
+            moved = after - before
+            if self.chokepoint(t):
+                choke += moved
+            trusted += self.trust(t) * moved
+            small += self.small(t, after) - self.small(t, before)
+        terms = []
+        if CHOKEPOINT not in skip and choke:
+            terms.append((CHOKEPOINT, choke / self.my_troops))
+        if TRUSTED_BORDER not in skip and trusted:
+            terms.append((TRUSTED_BORDER, trusted / self.my_troops))
+        if SMALL_STACKS not in skip and small:
+            terms.append((SMALL_STACKS, small / 4))
+        return terms
+
+    def best_win(self, t: int, armies: int) -> float:
+        """The best blitz chance my territory ``t`` holding ``armies`` has on
+        an enemy territory next to it (all but one attacking); 0 if none."""
+        key = (t, armies)
+        got = self._best_win.get(key)
+        if got is None:
+            got = 0.0
+            if armies >= 2:
+                owners, stacks, me, mode = self.owners, self.armies, self.me, self.mode
+                for n in NEIGHBOURS[t]:
+                    if owners[n] != me and stacks[n] > 0:
+                        chance = blitz_stats(armies - 1, stacks[n], mode)[0]
+                        if chance > got:
+                            got = chance
+            self._best_win[key] = got
+        return got
+
     # -- Attacks --
 
     def defender_terms(self, d: int) -> tuple[list, list]:
@@ -558,6 +898,22 @@ class Context:
                 V.append((KNOCKOUT_CARDS, payout))
             if d != self.leader and me != self.leader and self.dominance and payout < 1:
                 V.append((KINGMAKING, self.dominance * (1 - payout)))
+        skip = self.skip
+        if not _BALANCE <= skip:
+            excess = self.balance[4][d]
+            if excess:
+                if RUNAWAY_TARGET not in skip:
+                    V.append((RUNAWAY_TARGET, excess))
+                if TRUCE_RUNAWAY not in skip and self.truce[d]:
+                    U.append((TRUCE_RUNAWAY, self.truce[d] * excess))
+            if TRAP_GRIND not in skip:
+                grind = self.trap_grind(d)
+                if grind:
+                    U.append((TRAP_GRIND, grind))
+            if TRAP_BETRAY not in skip:
+                betray = self.trap_betray(d)
+                if betray:
+                    U.append((TRAP_BETRAY, betray))
         got = (U, V)
         self._defender[d] = got
         return got
@@ -590,15 +946,30 @@ class Context:
         threat = self.threat_from(n)
         if threat:
             V.append((REMOVES_THREAT, threat))
+        skip = self.skip
+        if CONTINENT_HOLD not in skip:
+            V.append((CONTINENT_HOLD, HOLD_VALUE[c] * progress))
+        if CUTS_RUNAWAY not in skip or OUTEARNS_TABLE not in skip:
+            mine, cut = self.outearns(n)
+            if OUTEARNS_TABLE not in skip and mine:
+                V.append((OUTEARNS_TABLE, mine))
+            excess = self.balance[4][d]
+            if CUTS_RUNAWAY not in skip and excess and cut:
+                V.append((CUTS_RUNAWAY, excess * cut / 7))
+        if EARLY_FIGHT not in skip and c not in self.home:
+            early = self.earliness()
+            if early:
+                U = U + [(EARLY_FIGHT, early)]
         got = (U, V)
         self._target[n] = got
         return got
 
-    def attack_extras(self, n: int, attackers: int) -> tuple[float, float, float, float, float, float]:
+    def attack_extras(self, n: int, attackers: int) -> tuple[float, float, float, float, float, float, float, float]:
         """The attack features that depend on the troops: ``(W,
         expected_losses, expected_kills, thin, my_knockout_risk,
-        leaves_prey)``, where thin_after is ``W x thin`` and feeds_leader is
-        ``feeds(defender) x expected_losses``."""
+        leaves_prey, armies_lost, death_risk)``, where thin_after is ``W x
+        thin`` and feeds_leader is ``feeds(defender) x expected_losses``
+        (armies_lost and death_risk are 0 when skipped)."""
         defenders = self.armies[n]
         win, lost, killed, survivors = blitz_stats(attackers, defenders, self.mode)
         thin = self.take_chance(n, max(1, round(survivors))) if win > 0 else 0.0
@@ -616,17 +987,25 @@ class Context:
                 killed_if_held = (killed - win * defenders) / (1 - win)
                 after += (1 - win) * self.prey_for_leader(d, their_troops - killed_if_held, land)
             leaves = after - now
-        return win, lost / self.my_troops, killed / their_troops, thin, risk, leaves
+        armies_lost = min(lost, ARMIES_LOST_MOST) / 10 if ARMIES_LOST not in self.skip else 0.0
+        death = 0.0
+        if DEATH_RISK not in self.skip and lost:
+            death = self.death_risk(self.my_troops - lost) - self.death_risk(self.my_troops)
+        return win, lost / self.my_troops, killed / their_troops, thin, risk, leaves, armies_lost, death
 
     def attack_terms(self, n: int, attackers: int, source: int | None = None) -> list:
         """Every term of a blitz on enemy territory ``n`` with ``attackers``
         troops, from ``source`` (needed for the ``kill_*`` terms; without it
         they're left out)."""
         U, V = self.target_terms(n)
-        win, losses, kills, thin, risk, leaves = self.attack_extras(n, attackers)
+        win, losses, kills, thin, risk, leaves, armies_lost, death = self.attack_extras(n, attackers)
         terms = list(U)
         terms += [(i, win * x) for i, x in V]
         terms += [(EXPECTED_LOSSES, losses), (EXPECTED_KILLS, kills), (THIN_AFTER, win * thin), (MY_KNOCKOUT_RISK, risk)]
+        if armies_lost:
+            terms.append((ARMIES_LOST, armies_lost))
+        if death:
+            terms.append((DEATH_RISK, death))
         feeds = self.feeds(self.owners[n])
         if feeds:
             terms.append((FEEDS_LEADER, feeds * losses))
@@ -662,7 +1041,7 @@ class Context:
         got = self._kill.get(key)
         if got is not None:
             return got
-        chance = self.planner.opening(d, source, n, attackers)[0]
+        chance, cost = self.planner.opening(d, source, n, attackers)
         got = []
         if chance > 0:
             skip = self.skip
@@ -679,8 +1058,24 @@ class Context:
                 chain = self.kill_chain(d)
                 if chain:
                     got.append((KILL_CHAIN, chance * chain))
+            if KILL_STRENGTH not in skip:
+                strength = self.kill_strength(d, cost)
+                if strength:
+                    got.append((KILL_STRENGTH, chance * strength))
         self._kill[key] = got
         return got
+
+    def kill_strength(self, d: int, cost: float) -> float:
+        """How strong knocking out ``d`` at a cost of ``cost`` troops leaves
+        me against the strongest player left (they move before I can use
+        the troops again): (my troops - cost + the armies ``d``'s cards pay)
+        / (their troops + income) - 1, from -1 to 1. 1 if nobody is left."""
+        stats = self.stats
+        rival = max((stats.troops[p] + stats.income[p] for p in self.opponents if p != d), default=0)
+        if rival <= 0:
+            return 1.0
+        mine = self.my_troops - cost + self.kill_armies(d)
+        return min(1.0, max(-1.0, mine / rival - 1))
 
     def kill_armies(self, d: int) -> float:
         """The armies I'd expect from the forced trades after knocking out
@@ -728,6 +1123,8 @@ class Context:
         terms = [(BORDER_EXPOSURE, exposure), (DEFEND_CONTINENT, defend), (STACK, stack / (placed * self.my_troops))]
         if contained:
             terms.append((CONTAIN_LEADER, self.contain(contained)))
+        if not _STACKS <= self.skip:
+            terms += self.stack_terms([(t, armies[t], armies[t] + k) for t, k in placements])
         return terms
 
     def _moved(self, s: int, s_after: int, t: int, t_before: int, t_after: int) -> tuple[float, float]:
@@ -749,8 +1146,25 @@ class Context:
     def move_in_terms(self, source: int, target: int, armies: int) -> list:
         """Terms for moving ``armies`` into ``target``, just captured from
         ``source``, not counting the attacks they make possible."""
-        exposure, defend = self._moved(source, self.armies[source] - armies, target, 0, armies)
-        return [(BORDER_EXPOSURE, exposure), (DEFEND_CONTINENT, defend)]
+        a_s = self.armies[source]
+        left = a_s - armies
+        exposure, defend = self._moved(source, left, target, 0, armies)
+        terms = [(BORDER_EXPOSURE, exposure), (DEFEND_CONTINENT, defend)]
+        skip = self.skip
+        if MOVED_SHARE not in skip:
+            fewest, most = self.state.pending_move_in[2], a_s - 1
+            terms.append((MOVED_SHARE, (armies - fewest) / (most - fewest) if most > fewest else 1.0))
+        if GUARD_LEFT not in skip and _CONTINENT_OF[source] in self.home and self.enemy_adjacent(source):
+            guard = self.take_chance(source, 1) - self.take_chance(source, left)
+            if guard:
+                terms.append((GUARD_LEFT, guard))
+        if SECOND_PUSH not in skip:
+            push = min(self.best_win(source, left), self.best_win(target, armies))
+            if push:
+                terms.append((SECOND_PUSH, push))
+        if not _STACKS <= skip:
+            terms += self.stack_terms([(target, 0, armies), (source, a_s, left)])
+        return terms
 
     def fortify_terms(self, source: int, target: int, armies: int) -> list:
         """Terms for fortifying ``armies`` from ``source`` to ``target``, not
@@ -766,6 +1180,8 @@ class Context:
         contained = armies * ((target in near) - (source in near))
         if contained:
             terms.append((CONTAIN_LEADER, self.contain(contained)))
+        if not _STACKS <= self.skip:
+            terms += self.stack_terms([(target, a_t, a_t + armies), (source, a_s, a_s - armies)])
         return terms
 
     # -- Cards --
@@ -799,6 +1215,10 @@ class Context:
             more = self.knockout_gain(gain.armies)
             if more:
                 terms.append((TRADE_KNOCKOUT, more))
+        if TRADE_BELOW_TEN not in skip and self.state.rules.card_mode == "fixed" and len(self.hand) < MUST_TRADE_AT:
+            value = fixed_value(cards)
+            if value < ONE_OF_EACH_VALUE:
+                terms.append((TRADE_BELOW_TEN, (ONE_OF_EACH_VALUE - value) / 10))
         return terms
 
     def ten_or_wild(self) -> float:

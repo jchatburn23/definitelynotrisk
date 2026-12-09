@@ -67,6 +67,25 @@
   "ongoing_war": 0.1,
   "join_in": 0.3,
   "bonus_truce": -1.5,
-  "kingmaking": -0.5
+  "kingmaking": -0.5,
+  "continent_hold": 0.0,
+  "armies_lost": 0.0,
+  "card_grab": 0.0,
+  "moved_share": 0.0,
+  "guard_left": 0.0,
+  "second_push": 0.0,
+  "chokepoint": 0.0,
+  "trusted_border": 0.0,
+  "small_stacks": 0.0,
+  "runaway_target": 0.0,
+  "cuts_runaway": 0.0,
+  "truce_runaway": 0.0,
+  "outearns_table": 0.0,
+  "early_fight": 0.0,
+  "death_risk": 0.0,
+  "trap_grind": 0.0,
+  "trap_betray": 0.0,
+  "kill_strength": 0.0,
+  "trade_below_ten": 0.0
  }
 }

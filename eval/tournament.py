@@ -81,8 +81,9 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from bots.greedy_bot import GreedyBot  # noqa: E402
-from bots.heuristic_bot import DEFAULT_M4, DEFAULT_V1, HeuristicBot, default_bot, load_weights  # noqa: E402
+from bots.heuristic_bot import DEFAULT_M4, DEFAULT_M5S1, DEFAULT_V1, HeuristicBot, default_bot, load_weights  # noqa: E402
 from bots.personalities import PERSONALITIES, personality_bot  # noqa: E402
+from bots.odds import load_table, table_loaded  # noqa: E402
 from bots.random_bot import RandomBot  # noqa: E402
 from bots.turtle_bot import TurtleBot  # noqa: E402
 from engine.game import finishing_order, play_game, winner  # noqa: E402
@@ -102,6 +103,11 @@ def heuristic_m4(rng: np.random.Generator) -> HeuristicBot:
     return HeuristicBot(DEFAULT_M4, rng)
 
 
+def heuristic_m5s1(rng: np.random.Generator) -> HeuristicBot:
+    """A HeuristicBot with the champion's weights from M5 step 1."""
+    return HeuristicBot(DEFAULT_M5S1, rng)
+
+
 #: Bots by name: (makes one from an rng, its name in reports).
 BOTS = {
     "random": (RandomBot, "RandomBot"),
@@ -109,6 +115,7 @@ BOTS = {
     "turtle": (TurtleBot, "TurtleBot"),
     "heuristic": (default_bot, "HeuristicBot"),
     "heuristic_m4": (heuristic_m4, "HeuristicBot (M4 weights)"),
+    "heuristic_m5s1": (heuristic_m5s1, "HeuristicBot (M5 step 1 champion)"),
     "heuristic_v1": (heuristic_v1, "HeuristicBot (v1 weights)"),
     **{
         f"heuristic_{name}": (functools.partial(personality_bot, name), f"HeuristicBot ({p.label})")
@@ -156,6 +163,19 @@ def bot_name(name: str) -> str:
 #: Worker processes unless told otherwise. On my Mac, batches of games use
 #: at most 6 (CLAUDE.md section 9): every core makes it too hot.
 DEFAULT_WORKERS = min(6, os.cpu_count() or 1)
+
+#: The bots' precomputed battle odds (scripts/build_odds.py), used when
+#: it's there. Only a cache: the bots decide the same without it.
+ODDS_TABLE = ROOT / "runs" / "odds" / "balanced.npz"
+
+
+def use_odds_table(path=ODDS_TABLE) -> bool:
+    """Load the precomputed odds table in this process if it exists (and
+    isn't loaded already); True if one is in use."""
+    if not table_loaded("balanced") and Path(path).exists():
+        load_table(path)
+    return table_loaded("balanced")
+
 
 #: z for a two-sided 95% confidence interval.
 Z95 = 1.959963984540054
@@ -257,14 +277,16 @@ def play_all(play, jobs: list, workers: int) -> list:
     """``[play(job) for job in jobs]``, shared out over ``workers``
     processes (1: in this one), in whatever order they finish: sort them
     afterwards. Each game depends only on its job, so the results are the
-    same for any number of workers. Games go out one at a time: a game takes
+    same for any number of workers. Each process loads the precomputed odds
+table if it's there (``use_odds_table``). Games go out one at a time: a game takes
     at least 10 ms, far more than handing it out, and a long stalemate in a
     batch of games would hold up the end of the run."""
     if workers < 1:
         raise ValueError(f"need at least 1 worker, not {workers}")
     if workers == 1:
+        use_odds_table()
         return [play(job) for job in jobs]
-    with multiprocessing.Pool(workers) as pool:
+    with multiprocessing.Pool(workers, initializer=use_odds_table) as pool:
         return list(pool.imap_unordered(play, jobs, chunksize=1))
 
 
@@ -414,6 +436,9 @@ def style_lines(st: dict | None) -> list[str]:
         f"{f('missed_kills_per_game', '{:.2f}')} missed kills",
         f"                     waited on {f('waited_share', '{:.0%}')} of optional trades; "
         f"{f('trades_paying_10_share', '{:.0%}')} of {f('trades_per_game', '{:.1f}')} trades a game paid 10",
+        f"                     a card on {f('card_turn_share', '{:.0%}')} of turns; big move-ins: "
+        f"{f('big_move_in_most_share', '{:.0%}')} moved most, {f('big_move_in_half_share', '{:.0%}')} about half; "
+        f"{f('small_stacks_per_turn', '{:.2f}')} small stacks a turn; {f('asia_rounds_per_game', '{:.2f}')} rounds holding Asia",
     ]
 
 

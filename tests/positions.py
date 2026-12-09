@@ -4,7 +4,7 @@ test_personalities.py, ...)."""
 
 import numpy as np
 
-from engine.actions import Place, legal_actions
+from engine.actions import Attack, MoveIn, Place, legal_actions
 from engine.game import new_game, step
 from engine.map_classic import TERRITORY_INDEX as T
 from engine.rules import RuleSet
@@ -76,14 +76,29 @@ def watched_step(state, action, rng, *watchers):
 
 
 def is_legal(state, action) -> bool:
-    """One of ``legal_actions``, or the first half of a split placement:
-    some of the armies on a territory the player owns (step() accepts any
-    number from 1 to all; legal_actions lists only 1 and all)."""
-    if action in legal_actions(state):
+    """One of ``legal_actions``, or a move step() accepts that legal_actions
+    doesn't list: the first half of a split placement (some of the armies on
+    a territory the player owns; legal_actions lists only 1 and all), a blitz
+    committing fewer troops than all (a card grab) or a move-in between the
+    fewest and all but one (legal_actions lists the fewest, half and all but
+    one)."""
+    legal = legal_actions(state)
+    if action in legal:
         return True
-    return (
-        isinstance(action, Place)
-        and state.phase == "reinforce"
-        and state.owners[action.territory] == state.current_player
-        and 1 <= action.armies < state.armies_to_place
-    )
+    if isinstance(action, Place):
+        return (
+            state.phase == "reinforce"
+            and state.owners[action.territory] == state.current_player
+            and 1 <= action.armies < state.armies_to_place
+        )
+    if isinstance(action, Attack):
+        return (
+            action.blitz
+            and action.commit is not None
+            and 1 <= action.commit < int(state.armies[action.source])
+            and any(isinstance(a, Attack) and a.blitz and (a.source, a.target) == (action.source, action.target) for a in legal)
+        )
+    if isinstance(action, MoveIn) and state.phase == "move_in":
+        source, _, fewest = state.pending_move_in
+        return fewest <= action.armies <= int(state.armies[source]) - 1
+    return False

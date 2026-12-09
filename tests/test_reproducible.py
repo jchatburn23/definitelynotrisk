@@ -40,7 +40,9 @@ def fingerprint(summary: dict) -> str:
 
 # (candidate, field, seed) -> fingerprint, made on the Mac on 2026-12-08.
 # A failing test prints the game's finishing order, rounds and moves.
-# "heuristic" is the champion (DEFAULT, M5 step 1), "heuristic_m4" the
+# "heuristic" is the champion (DEFAULT, M5 step 2), "heuristic_m5s1" the M5
+# step 1 champion (DEFAULT_M5S1), whose fingerprints were first made for
+# "heuristic" and still match, and "heuristic_m4" the
 # weights at the end of M4 (DEFAULT_M4), whose fingerprints were first made
 # for "heuristic" and still match.
 # heuristic_v1 is HeuristicBot with the M4 step 2 weights (DEFAULT_V1): these
@@ -79,18 +81,30 @@ FINGERPRINTS = {
     ("turtle", "heuristic_m4", 1): "8b211104044954317c3943e66515f6e554fc25fd8ff59cc29084432001f112af",
     ("turtle", "greedy", 0): "d41505120c11e8b7ca2f31dd155ae81671198f8116f62b0b121613ee5a0cf65e",
     ("turtle", "greedy", 1): "e4b5aad7a4eaeb217cbf926b4a02b0e4274d58cb9c101f597988d90ddd5ac23f",
-    # The champion (DEFAULT since M5 step 1) v 5 GreedyBots, its mirror, and
-    # TurtleBot v 5 champions
-    ("heuristic", "greedy", 0): "5dbc4c61037857a40a3740dc30857aa5f48efe4400f4a2885ad9c0c8dc781a1e",
-    ("heuristic", "greedy", 1): "874ece8dde38da6f30e390bbb80240af4a7b9dce9bcdae82340ecc9eb039abf8",
-    ("heuristic", "greedy", 2): "2792861b0221d4a357c502eb1f20212e8715b92ae0d316da3e3d3e7d2d6f27e1",
-    ("heuristic", "greedy", 3): "bb0d13bb47064a253a36c51a4d9d7ffddb0bec566d55572c2054f8f2c7173e76",
-    ("heuristic", "greedy", 4): "82c7fc719a0f80a8b46676beb5a6d51b8e19ebfca6f88d373e657a7a50d403ff",
-    ("heuristic", "greedy", 5): "a28ea24276eb15e67056fadf1f8120533dc6ceeedde2391025b5a7cd6c4f8c01",
-    ("heuristic", "heuristic", 0): "59b9c25587cba130b7cfdd51e05197cdae87c9cdd116d75060891addddf1e5e4",
-    ("heuristic", "heuristic", 1): "a1363000b27279e50d8adfb2dccddccc035ba1a6e3bacc233b46c07fea059bdb",
-    ("turtle", "heuristic", 0): "e908a580e31af9bc4deccfdf58c0829aa3dc9351b889e867d77a09686dbfc7ed",
-    ("turtle", "heuristic", 1): "8c487ad7133f37e4fd70f4369878de1f535690fa61f36a8021eb9e8eace4fc02",
+    # The M5 step 1 champion (DEFAULT_M5S1) v 5 GreedyBots, its mirror, and
+    # TurtleBot v 5 of them: made for "heuristic" in M5 step 1, and still matching
+    ("heuristic_m5s1", "greedy", 0): "5dbc4c61037857a40a3740dc30857aa5f48efe4400f4a2885ad9c0c8dc781a1e",
+    ("heuristic_m5s1", "greedy", 1): "874ece8dde38da6f30e390bbb80240af4a7b9dce9bcdae82340ecc9eb039abf8",
+    ("heuristic_m5s1", "greedy", 2): "2792861b0221d4a357c502eb1f20212e8715b92ae0d316da3e3d3e7d2d6f27e1",
+    ("heuristic_m5s1", "greedy", 3): "bb0d13bb47064a253a36c51a4d9d7ffddb0bec566d55572c2054f8f2c7173e76",
+    ("heuristic_m5s1", "greedy", 4): "82c7fc719a0f80a8b46676beb5a6d51b8e19ebfca6f88d373e657a7a50d403ff",
+    ("heuristic_m5s1", "greedy", 5): "a28ea24276eb15e67056fadf1f8120533dc6ceeedde2391025b5a7cd6c4f8c01",
+    ("heuristic_m5s1", "heuristic_m5s1", 0): "59b9c25587cba130b7cfdd51e05197cdae87c9cdd116d75060891addddf1e5e4",
+    ("heuristic_m5s1", "heuristic_m5s1", 1): "a1363000b27279e50d8adfb2dccddccc035ba1a6e3bacc233b46c07fea059bdb",
+    ("turtle", "heuristic_m5s1", 0): "e908a580e31af9bc4deccfdf58c0829aa3dc9351b889e867d77a09686dbfc7ed",
+    ("turtle", "heuristic_m5s1", 1): "8c487ad7133f37e4fd70f4369878de1f535690fa61f36a8021eb9e8eace4fc02",
+    # The champion (DEFAULT since M5 step 2) v 5 GreedyBots, its mirror, and
+    # TurtleBot v 5 champions (made on the Mac on 2026-12-09)
+    ("heuristic", "greedy", 0): "9f59a6c665fef1bc8fa2a57430150a838d72ea4eacf65dd27933c84720a79b4e",
+    ("heuristic", "greedy", 1): "d63e8688a469584b33f148c0d5eb8c6b7fcf91b21cf8e649826c83b70c66847b",
+    ("heuristic", "greedy", 2): "5aacf343306c71a0a9748189ab8da1f3ebb233b13a53b6c1c6e1b7f6bfd22b37",
+    ("heuristic", "greedy", 3): "c5d9722ff7a0cf397eb5ef487dbd9e88a8db6b5747a9ee02ad1ac78c8ac04348",
+    ("heuristic", "greedy", 4): "b90299b7e8fa196c547087c5cf3c2dd4c9d8280e34e0f100e3e0b821aef62840",
+    ("heuristic", "greedy", 5): "7ea513940db5846b76c9bed9366c0e7b1f7a28e59a5e4ed829032f851a2d5c92",
+    ("heuristic", "heuristic", 0): "ec22a65d4fab0cef050780ad74cc37a5337813c4db52d3a963e9af7382757e93",
+    ("heuristic", "heuristic", 1): "3dcd546b8b2a632b7158de38762aed9a89fdf17273244af9a2ede92c1f1cd720",
+    ("turtle", "heuristic", 0): "749e2e69b853a2b59893b4819b45adb80873c7cec3d882d6718e47fdb03a5670",
+    ("turtle", "heuristic", 1): "78ec6ac618ef58e3bbe0ca8350ac1310e815469c80e738bf20b747239d142fb4",
 }
 
 

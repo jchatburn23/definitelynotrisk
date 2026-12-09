@@ -17,7 +17,7 @@ specification, the architecture, the AI roadmap and the decisions so far.
 ## Status
 
 Milestones M1 and M2 are done: the classic map, and the full rules for 2 to 6
-players (6-player free-for-all by default) in `engine/`. There are 1,030 tests.
+players (6-player free-for-all by default) in `engine/`. There are 1,084 tests.
 10,000 games between random bots ran with no errors.
 
 M3, playing in the browser, is done. The engine runs in a web page through
@@ -39,7 +39,11 @@ HeuristicBot judged by its **placement score** (points by finishing place)
 at the sparring tables and against GreedyBots. Step 1 taught it when to
 trade cards and when to wait, and to plan knockouts. Retuned by hand, it
 scores +5.58 at the sparring tables, against +2.04 for the M4 weights
-(below).
+(below). Step 2 taught it how strong human players play (take a card most
+turns, move most troops in, leave Asia alone, break anyone clearly
+out-earning the table, grind a weak player with a partner), made its games
+8 times faster with a precomputed odds table, and added evolution
+(`training/evolve.py`, CMA-ES).
 
 ## Running it
 
@@ -49,6 +53,7 @@ You need [conda](https://conda-forge.org/download/). From this folder:
 conda env create -f environment.yml   # one-off: creates the `risk` environment
 conda activate risk
 python -m pytest                      # runs all the tests
+python scripts/build_odds.py          # one-off, about 5 minutes: the bots' odds table, so games run much faster
 python scripts/random_games.py        # 10,000 random games: checks for errors, measures speed
 python eval/tournament.py --candidate greedy --field random --seeds 1000   # one bot v five, 6,000 games
 python eval/tournament.py --candidate heuristic --field greedy --seeds 1000
@@ -57,6 +62,7 @@ python eval/style.py --field heuristic --seeds 150    # DEFAULT and each persona
 python eval/league.py --seeds 504                     # mixed tables: all 84 lineups of 9 bots, 6 times, with ratings
 python eval/league.py --candidate heuristic --seeds 168   # the champion at every sparring table: 56 lineups, 6 times
 python eval/scoring.py runs/*.json                    # placement scores of saved runs, without replaying them
+python training/evolve.py --name overnight --hours 6  # evolve the champion's weights (below); --resume carries on
 ```
 
 Every report leads with the **placement score**: points by finishing place,
@@ -634,13 +640,102 @@ What it shows:
 These runs took 8 minutes 48 seconds on 6 worker processes: 3:03 and 4:31
 for the sparring tables, 0:23 and 0:51 against GreedyBots.
 
+### How strong players play (M5 step 2)
+
+My notes from playing against the bots (in [`CLAUDE.md`](CLAUDE.md),
+section 6) became 19 new features, 68 in all, and new candidate moves. They
+are tendencies, not rules: the hand-set weights lean that way, and evolution
+is free to change them.
+
+- **Cards most turns.** A card is worth about 2.5 to 3 armies. The bot now
+  considers a **card grab**: before its first capture of a turn, the fewest
+  troops that give a 90% chance of taking a weak territory, moving in the
+  fewest. Its losses also count in armies (up to 10), not just as a share
+  of all its troops, which a big stack hardly noticed.
+- **Move most troops in.** Besides the fewest, half and all, it weighs
+  move-ins sized for what comes next: enough for an 80% push from the
+  territory it took, enough left behind for a push from where it came, or a
+  guard left on a border that needs one. Features say how much moved and
+  what's left where.
+- **Stacks:** armies on the chokepoints that guard its continents, thin
+  borders facing players it trusts, and fewer small front-line stacks.
+- **Continents** are valued by what they earn against how hard they are to
+  hold: Australia 1, South America 0.5, North America 0.36, Africa 0.33,
+  Europe 0.31, Asia 0.22.
+- **Balance of power:** a player is out-earning the table when their
+  share of income and troops passes 1.75 fair shares with six players left,
+  1.6 with five, 1.3 with three (the more players are left, the bigger the
+  gap must be). Then the bot wants to break them, its truce with them counts
+  for less, and it avoids becoming that player itself.
+- **Survival:** avoid fights away from home early on, and weigh the risk
+  of being knocked out after the troops an attack costs.
+- **The trap:** grind down a weak player alongside a partner who is about
+  as strong, keeps a quiet border with it and has been hitting the weak
+  player; don't betray that partner.
+- **Kill timing:** how strong a knockout would leave it against the
+  strongest player left.
+
+Older weights don't work these out, so they play exactly as before. The step
+1 champion is kept as `heuristic_m5s1`.
+
+**Starting weights.** I tried each group of new weights on top of the step
+1 champion on tuning seeds (10000 and up). Move-ins, stacks and continents
+helped or cost little. Card grabs at full weight cost more than a point: the
+bot grabbed cards it couldn't afford. The balance, survival and trap
+features cost a point or more against GreedyBots at their first weights,
+so they start at a quarter of them. None of the combinations I tried beat
+the step 1 champion's average over the two kinds of table; the one I kept is
+a little better at the sparring tables, half a point worse against
+GreedyBots, and shows every leaning. Evolution takes it from there.
+
+**Before and after**, seeds from 0, 2026-12-09. Before is the step 1
+champion: it plays exactly the same games as in step 1, so these columns
+match the step 1 table. The sparring tables use seeds 0 to 167 (1,008
+games), GreedyBots seeds 0 to 499 (3,000 games), and the mirror (six of the
+same champion) seeds 0 to 19 (120 games, on one core):
+
+| | Sparring: before | After | v 5 GreedyBots: before | After | Mirror: before | After |
+|---|---|---|---|---|---|---|
+| **Placement score** (95% CI) | +5.58 (+5.18 to +5.97) | **+5.87** (+5.49 to +6.25) | **+6.43** (+6.19 to +6.67) | +5.98 (+5.73 to +6.22) | | |
+| Win rate (95% CI) | 42.1% (39.1% to 45.1%) | 44.4% (41.4% to 47.5%) | **55.2%** (53.4% to 57.0%) | 51.8% (50.0% to 53.6%) | | |
+| Finishing position | 2.19 | 2.10 | 2.09 | 2.18 | | |
+| Turns with a card | 75% | **88%** | 92% | 95% | 49% | **81%** |
+| Big move-ins moving most | 25% | **56%** | 15% | **53%** | 27% | **59%** |
+| Big move-ins moving about half | 65% | **29%** | 80% | **34%** | 66% | **28%** |
+| Small front-line stacks a turn | 2.18 | 2.02 | 2.45 | 2.09 | 1.64 | 1.78 |
+| Rounds holding Asia a game | 3.97 | **1.43** | 0.68 | 0.50 | 3.40 | **1.94** |
+| Knockouts; missed kills a game | 2.31; 0.22 | 2.30; 0.17 | 2.84; 0.02 | 2.69; 0.02 | 0.75; 0.16 | 0.79; 0.24 |
+| Rounds a game; draws | 51.8; 68 | 47.3; **33** | 23.1; 4 | 23.1; 0 | 104.2; 22 | 93.0; **2** |
+
+A **big move-in** is a capture by a blitz with every troop that could
+attack, after which 20 or more could move in; "most" is three quarters or
+more, "about half" 35% to 65%. (A card grab moves in the fewest on purpose,
+so it isn't counted.) In my game the bots split in half 72% of the time
+and I did 10%.
+
+What it shows:
+
+- **The leanings are there**: a card on most turns (81% even in the
+  mirror, where the step 1 champion took one on half its turns), most big
+  captures moving most troops in, and much less time holding Asia.
+- **Stalemates nearly vanish.** Six step 1 champions drew 18% of their
+  games at 200 rounds; six new ones draw 2%. Taking a card most turns keeps
+  games moving.
+- **A little better at the sparring tables, worse against GreedyBots.**
+  +5.87 against +5.58 at the sparring tables (inside each other's
+  intervals), and +5.98 against +6.43 against GreedyBots (outside them).
+  These are starting weights for evolution, which plays both kinds of table.
+
+These runs took 7 minutes 17 seconds on 6 worker processes (and one core
+for the mirrors).
+
 ## How it's organised
 
 | Folder | What's in it |
 |---|---|
 | `engine/` | The game rules, in pure Python and numpy, so the same code runs in training, tests and the browser (through Pyodide) |
 | `bots/` | Players: random, greedy, turtle, heuristic (the champion, to be evolved) with five personalities as sparring partners, and later neural; `deck.py` (what a bot can know about the deck) and `knockout.py` (the knockout planner) |
-| `training/` | Evolution and self-play training scripts |
+| `training/` | Training scripts: `evolve.py` evolves the champion's weights with CMA-ES (the `cma` package, training only) |
 | `eval/` | Tournaments (one bot against five of another) and a league of mixed tables with ratings, or one candidate at every sparring table: placement scores and win rates with confidence intervals (`scoring.py` holds the points), bonus breaks, continent holds, attacks on a runaway leader and each bot's style numbers |
 | `tests/` | A pytest test for every rule |
 | `web/` | The static web page (no server): `index.html`, `app.js`, and `bridge.py`, the page's own Python, which holds the game |
@@ -721,9 +816,27 @@ game. The Turtle's weights build bigger stacks, so more battles need a new
 table, and a stalemate grows stacks into the thousands. The champion's
 games against GreedyBots are quick (59 a second on 6 workers, against 133
 for the M4 weights), and the sparring tables play 3.7 a second on 6 workers
-(5.5 before). Speeding up the tables (for example, working out the odds
-for every smaller battle in one go) is a job for M5 before evolution
-plays many champion tables.
+(5.5 before). M5 step 2 fixed this with a precomputed odds table (below).
+
+**A precomputed odds table (M5 step 2).** `scripts/build_odds.py` works
+out, once, what the bots need for every pair of stack sizes they look up
+(up to 4,064 troops a side: 511 × 511 pairs), in about 5 minutes on 6
+workers, into `runs/odds/balanced.npz` (8.4 MB, not in the repo). It's a
+cache: the numbers are exactly the ones a bot would work out, so games
+don't change (the step 1 champion's results above match step 1's exactly).
+Tournaments, the league and training load it when it's there; the browser
+doesn't need it. On the same 120 mirror games on one core:
+
+| Six of | Before (M5 step 1) | With the table |
+|---|---|---|
+| Step 1 champion (104.2 rounds, 22 draws) | 0.3 games/s | **2.5 games/s** |
+| New champion (93.0 rounds, 2 draws) | | 1.8 games/s |
+
+The new champion weighs more features and more candidate moves (card grabs,
+move-in sizes), so it's slower per move; the exact tables now take about
+5% of its time, and the rest is feature scoring spread over many
+functions. At 6 workers the sparring tables play 23 games a second (3.7 in
+step 1) and games against GreedyBots 95 to 109 (59).
 
 **Long stalemates.** In a 200-round stalemate the stacks reach thousands of
 troops, and the exact odds table for every battle a bot weighs up used to

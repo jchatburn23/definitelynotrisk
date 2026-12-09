@@ -59,9 +59,11 @@ AUSTRALIA = ("indonesia", "new_guinea", "western_australia", "eastern_australia"
 
 
 def test_every_feature_has_a_unique_name_a_group_and_a_meaning():
-    assert 20 <= len(FEATURES) <= 50
+    assert 20 <= len(FEATURES) <= 70
     assert len(set(FEATURE_NAMES)) == len(FEATURE_NAMES)
-    assert set(FEATURE_GROUPS.values()) == set(GROUPS) == {"decision", "board", "cards", "threats", "knockout", "greed", "relations"}
+    assert set(FEATURE_GROUPS.values()) == set(GROUPS) == {
+        "decision", "board", "cards", "threats", "knockout", "greed", "relations", "balance"
+    }
     assert all(description for _, _, description in FEATURES)
     assert set(DEFAULT) == set(FEATURE_NAMES)
 

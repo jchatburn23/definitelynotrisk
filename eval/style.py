@@ -40,6 +40,21 @@ watchers=[style])``) and counts, for every seat:
   knockout planner (bots/knockout.py) gave it at least a ``KILL_ON`` (90%)
   chance of knocking out a player holding cards this turn; and of those,
   how many with a victim holding 3 or more.
+- **Turns with a card** (M5 step 2): its turns that ended with at least one
+  capture, so it drew a card (if the pile had one).
+- **Big move-ins** (M5 step 2): captures by a blitz with all the troops
+  that could attack, after which it could move in ``BIG_MOVE_IN`` (20)
+  troops or more: how many moved at least three quarters of them
+  ("most"), how many moved between 35% and 65% ("about half") and the
+  average share moved. A capture by a blitz with fewer troops (a card grab,
+  which moves in the fewest on purpose) or a single roll isn't counted, nor
+  is a capture that ends the game, which moves in by itself.
+- **Stacks** (M5 step 2): at the start of each of its turns, its front-line
+  territories (next to an enemy) holding 2 armies or more, and how many of
+  those are small (under a tenth of its troops, at least 6, as
+  bots/features.py counts them for ``small_stacks``).
+- **Rounds holding Asia** (M5 step 2): its turns that began with it owning
+  all of Asia. A table shouldn't let anyone settle there.
 
 ``style_summary`` adds a bot's numbers up over many games, with its average
 finishing position, rounds a game and draws; ``style_table`` prints them.
@@ -73,16 +88,22 @@ from bots.features import board_stats  # noqa: E402
 from bots.knockout import Planner  # noqa: E402
 from bots.memory import TRUCE_TURNS, Memory  # noqa: E402
 from bots.odds import win_chance  # noqa: E402
-from engine.actions import Attack, EndAttack, SkipTrade, TradeCards  # noqa: E402
+from bots.features import SMALL_LEAST, SMALL_SHARE  # noqa: E402
+from engine.actions import Attack, EndAttack, MoveIn, SkipTrade, TradeCards  # noqa: E402
 from engine.cards import MUST_TRADE_AT, ONE_OF_EACH_VALUE, fixed_value  # noqa: E402
 from engine.game import is_knockout_trade  # noqa: E402
-from engine.map_classic import CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT  # noqa: E402
+from engine.map_classic import CONTINENT_INDEX, CONTINENT_TERRITORIES, NEIGHBOURS, TERRITORY_CONTINENT  # noqa: E402
 from eval.table_stats import RUNAWAY  # noqa: E402
 
 _CONTINENT_OF = TERRITORY_CONTINENT.tolist()
 
 #: Ending attacks while a knockout at least this likely was on is a missed kill.
 KILL_ON = 0.9
+
+#: A capture after which at least this many troops could move in is a big one.
+BIG_MOVE_IN = 20
+
+_ASIA = CONTINENT_TERRITORIES[CONTINENT_INDEX["asia"]]
 
 #: What StyleStats counts for each seat in one game.
 COUNTS = (
@@ -109,6 +130,14 @@ COUNTS = (
     "trades_paying_10",
     "missed_kills",
     "missed_kills_3_cards",
+    "card_turns",
+    "big_move_ins",
+    "big_move_ins_most",
+    "big_move_ins_half",
+    "big_moved_share",  # summed over big move-ins
+    "front_stacks",
+    "small_stacks",
+    "asia_turns",
 )
 
 
@@ -128,6 +157,7 @@ class StyleStats:
         self._chances: frozenset = frozenset()  # players to hit back at this turn
         self._hit: set[int] = set()
         self._attacked_by = [set() for _ in range(num_players)]  # since each player's last turn began
+        self._full_blitz = False  # was the last attack a blitz with every troop that could attack?
 
     def observe(self, before, action, after) -> None:
         if not self._started:
@@ -138,10 +168,14 @@ class StyleStats:
             self._attack(before, action, after)
         elif kind is EndAttack:
             self._end_attack(before)
+        elif kind is MoveIn:
+            self._move_in(before, action)
         elif before.phase == "trade":
             self._trade(before, action)
         self.memory.observe(before, action, after)
         if after.turn != before.turn or (after.phase == "game_over" and before.phase != "game_over"):
+            if before.captured_this_turn or (after.phase == "game_over" and after.captured_this_turn):
+                self.counts[before.current_player]["card_turns"] += 1
             self._turn_ends()
             if after.phase != "game_over":
                 self._turn_starts(after)
@@ -153,6 +187,14 @@ class StyleStats:
         owners = state.owners.tolist()
         if any(all(owners[t] == p for t in members) for members in CONTINENT_TERRITORIES):
             c["continent_turns"] += 1
+            if all(owners[t] == p for t in _ASIA):
+                c["asia_turns"] += 1
+        armies = state.armies.tolist()
+        small = max(SMALL_LEAST, SMALL_SHARE * sum(a for t, a in enumerate(armies) if owners[t] == p))
+        for t, o in enumerate(owners):
+            if o == p and armies[t] >= 2 and any(owners[n] != p for n in NEIGHBOURS[t]):
+                c["front_stacks"] += 1
+                c["small_stacks"] += armies[t] < small
         quiet = self.memory.quiet[p]
         self._truce = frozenset(q for q in range(self.num_players) if q != p and quiet[q] >= TRUCE_TURNS)
         neighbours = {owners[n] for t, o in enumerate(owners) if o == p for n in NEIGHBOURS[t]}
@@ -171,6 +213,7 @@ class StyleStats:
         c = self.counts[p]
         s, t = int(action.source), int(action.target)
         owners, armies = before.owners.tolist(), before.armies.tolist()
+        self._full_blitz = action.blitz and (action.commit is None or action.commit >= armies[s] - 1)
         b = owners[t]
         captured = int(after.owners[t]) == p
         self._attacked_by[b].add(p)
@@ -206,6 +249,17 @@ class StyleStats:
             if not (after.owners == b).any():
                 c["knockouts"] += 1
 
+    def _move_in(self, before, action) -> None:
+        source, _, _ = before.pending_move_in
+        most = int(before.armies[source]) - 1
+        if most >= BIG_MOVE_IN and self._full_blitz:
+            c = self.counts[before.current_player]
+            share = action.armies / most
+            c["big_move_ins"] += 1
+            c["big_move_ins_most"] += share >= 0.75
+            c["big_move_ins_half"] += 0.35 <= share <= 0.65
+            c["big_moved_share"] += share
+
     def _trade(self, before, action) -> None:
         c = self.counts[before.current_player]
         if len(before.hands[before.current_player]) < MUST_TRADE_AT and not is_knockout_trade(before):
@@ -239,7 +293,7 @@ class StyleStats:
 
     def result(self) -> list[dict]:
         """``COUNTS`` for every seat, as plain numbers."""
-        return [{k: (float(v) if k.endswith("chance") else int(v)) for k, v in c.items()} for c in self.counts]
+        return [{k: (float(v) if k.endswith(("chance", "share")) else int(v)) for k, v in c.items()} for c in self.counts]
 
 
 def _ratio(a, b):
@@ -276,6 +330,15 @@ def style_summary(games: list[dict]) -> dict | None:
         "trades_per_game": t["trades"] / n,
         "missed_kills_per_game": t["missed_kills"] / n,
         "missed_kills_3_cards_per_game": t["missed_kills_3_cards"] / n,
+        "card_turn_share": _ratio(t["card_turns"], t["turns"]),
+        "big_move_ins_per_game": t["big_move_ins"] / n,
+        "big_move_in_most_share": _ratio(t["big_move_ins_most"], t["big_move_ins"]),
+        "big_move_in_half_share": _ratio(t["big_move_ins_half"], t["big_move_ins"]),
+        "big_moved_share": _ratio(t["big_moved_share"], t["big_move_ins"]),
+        "front_stacks_per_turn": _ratio(t["front_stacks"], t["turns"]),
+        "small_stacks_per_turn": _ratio(t["small_stacks"], t["turns"]),
+        "small_stack_share": _ratio(t["small_stacks"], t["front_stacks"]),
+        "asia_rounds_per_game": t["asia_turns"] / n,
         "average_position": float(np.mean([g["position"] for g in games])),
         "rounds_per_game": float(np.mean([g["rounds"] for g in games])),
         "draws": draws,
@@ -298,6 +361,11 @@ COLUMNS = (
     ("Missed kills", "missed_kills_per_game", "{:.2f}"),
     ("Optional trades waited", "waited_share", "{:.0%}"),
     ("Trades paying 10", "trades_paying_10_share", "{:.0%}"),
+    ("Turns with a card", "card_turn_share", "{:.0%}"),
+    ("Big move-ins: most", "big_move_in_most_share", "{:.0%}"),
+    ("Big move-ins: half", "big_move_in_half_share", "{:.0%}"),
+    ("Small stacks a turn", "small_stacks_per_turn", "{:.2f}"),
+    ("Rounds holding Asia", "asia_rounds_per_game", "{:.2f}"),
     ("Position", "average_position", "{:.2f}"),
     ("Rounds", "rounds_per_game", "{:.1f}"),
     ("Draws", "draw_rate", "{:.1%}"),

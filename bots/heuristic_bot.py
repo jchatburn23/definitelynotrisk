@@ -49,6 +49,14 @@ from pathlib import Path
 import numpy as np
 
 from bots.features import (
+    ARMIES_LOST,
+    CARD_GRAB,
+    DEATH_RISK,
+    GRAB_CHANCE,
+    GRAB_MOST,
+    GUARD_CHANCE,
+    M5S2,
+    PUSH_CHANCE,
     EXPECTED_KILLS,
     EXPECTED_LOSSES,
     FEATURE_GROUPS,
@@ -60,7 +68,9 @@ from bots.features import (
     SKIPPABLE,
     THIN_AFTER,
     Context,
+    blitz_stats,
     dense,
+    min_attackers,
 )
 from bots.memory import Memory
 from engine.actions import (
@@ -152,8 +162,8 @@ DEFAULT_M4: dict[str, float] = {
     "kingmaking": -0.5,
 }
 
-#: The champion's weights (M5 step 1, 2026-12-08): the one HeuristicBot
-#: meant to get the best placement score it can at any 6-player table
+#: The champion's weights in M5 step 1 (2026-12-08), DEFAULT until M5 step
+#: 2: the one HeuristicBot meant to get the best placement score it can at any 6-player table
 #: (eval/scoring.py). The Turtle personality's weights (it beat DEFAULT_M4 at
 #: the sparring tables, +5.3 against +2.1 on the tuning seeds, and matched it
 #: against GreedyBots) plus the M5 step 1 features, set by hand on tuning
@@ -168,8 +178,9 @@ DEFAULT_M4: dict[str, float] = {
 #: - A lower bar for attacking (-1.6) won more against GreedyBots but cost a
 #:   lot at mixed tables, so attack stays at the Turtle's -1.8.
 #:
-#: Evolution takes over in M5.
-DEFAULT: dict[str, float] = {
+#: Frozen since M5 step 2: eval/tournament.py calls it ``heuristic_m5s1``.
+#: It gives the M5 step 2 features weight 0, so it plays exactly as before.
+DEFAULT_M5S1: dict[str, float] = {
     **DEFAULT_M4,
     # The Turtle personality's changes (bots/personalities.py)
     "attack": -1.8,
@@ -189,6 +200,57 @@ DEFAULT: dict[str, float] = {
     "kill_cards": 2.0,
     "kill_armies": 1.5,
     "kill_chain": 1.0,
+}
+
+#: The champion's weights (M5 step 2, 2026-12-09): ``DEFAULT_M5S1`` plus
+#: the M5 step 2 features, hand-set so the bot leans the way strong human
+#: players play (CLAUDE.md section 6, "How strong players play"), as a
+#: starting point for evolution (training/evolve.py), which is free to find
+#: its own way. Chosen on tuning seeds 10000 and up, never the seeds results
+#: are reported on (decisions log, 2026-12-09):
+#:
+#: - Move most troops in (big stacks win, small stacks bleed), keep stacks
+#:   on the chokepoints that guard my bonuses and thin borders facing
+#:   players I trust. These scored best.
+#: - Value continents by what they earn against how hard they are to hold
+#:   (``continent_hold``: Asia hardly at all), on top of the step 1
+#:   champion's ``continent_holdable``: replacing most of that with
+#:   ``continent_hold`` cost most of a point against GreedyBots.
+#: - Cards most turns: a card grab (the fewest troops for a 90% chance,
+#:   moving in the fewest) is worth a little more than its flat cost of
+#:   attacking, and losses count in armies too. At twice these weights the
+#:   bot grabbed cards it couldn't afford.
+#: - Trade 10s rather than smaller sets when the trade is optional.
+#: - Break anyone clearly out-earning the table, judged against a fair share
+#:   for the players left, and don't become that player; avoid fights early;
+#:   grind a weak player with a willing partner and don't betray the partner;
+#:   take a knockout when it leaves me strong enough. At a quarter of the
+#:   first hand-set weights: at full weight each cost placement score.
+DEFAULT: dict[str, float] = {
+    **DEFAULT_M5S1,
+    # Continents
+    "continent_hold": 2.0,
+    # Cards
+    "card_grab": 0.7,
+    "armies_lost": -0.2,
+    "trade_below_ten": -0.25,
+    # Moving in and stacks
+    "moved_share": 0.6,
+    "guard_left": 0.3,
+    "second_push": 0.3,
+    "chokepoint": 2.0,
+    "trusted_border": -1.0,
+    "small_stacks": -0.5,
+    # Balance of power, survival and the trap
+    "runaway_target": 0.375,
+    "cuts_runaway": 0.5,
+    "truce_runaway": 0.15,
+    "outearns_table": -0.5,
+    "early_fight": -0.125,
+    "death_risk": -0.5,
+    "trap_grind": 0.2,
+    "trap_betray": -0.25,
+    "kill_strength": 0.25,
 }
 
 #: The hand-set weights from M4 step 2 (2026-12-08), before the features
@@ -252,6 +314,9 @@ TIE = 1e-9
 #: The phases whose choices ``explain()`` keeps. Moving in is a detail of an
 #: attack, so it isn't one.
 BIG_DECISIONS = ("trade", "reinforce", "attack", "fortify")
+
+#: Marks a card-grab candidate (see ``HeuristicBot._attacks``).
+GRAB = "grab"
 
 # ---- Weights ---------------------------------------------------------------------------
 
@@ -346,6 +411,7 @@ class _Scorer:
         self.w_losses, self.w_kills = w[EXPECTED_LOSSES], w[EXPECTED_KILLS]
         self.w_thin, self.w_risk = w[THIN_AFTER], w[MY_KNOCKOUT_RISK]
         self.w_feeds, self.w_leaves = w[FEEDS_LEADER], w[LEAVES_PREY]
+        self.w_armies_lost, self.w_death = w[ARMIES_LOST], w[DEATH_RISK]
 
     def attack(self, target: int, attackers: int, source: int | None = None) -> float:
         """The score of a blitz on ``target`` with ``attackers`` troops (from
@@ -356,7 +422,7 @@ class _Scorer:
             # expected_losses and feeds_leader both scale with my losses.
             loss = self.w_losses + self.w_feeds * self.ctx.feeds(self.ctx.owners[target])
             uv = self._targets[target] = (_dot(self.w, U), _dot(self.w, V), loss)
-        win, losses, kills, thin, risk, leaves = self.ctx.attack_extras(target, attackers)
+        win, losses, kills, thin, risk, leaves, armies_lost, death = self.ctx.attack_extras(target, attackers)
         score = (
             uv[0]
             + win * (uv[1] + self.w_thin * thin)
@@ -364,6 +430,8 @@ class _Scorer:
             + self.w_kills * kills
             + self.w_risk * risk
             + self.w_leaves * leaves
+            + self.w_armies_lost * armies_lost
+            + self.w_death * death
         )
         if source is not None and self.ctx.kill_on:
             kill = self.ctx.kill_terms(source, target, attackers)
@@ -466,9 +534,13 @@ class HeuristicBot:
         self.w = [self.weights[name] for name in FEATURE_NAMES]
         # Costly features it gives no weight aren't worked out at all.
         self.skip = frozenset(i for i in SKIPPABLE if self.w[i] == 0)
+        # The M5 step 2 candidates (card grabs, more move-in amounts) come
+        # with the M5 step 2 features: older weights play exactly as before.
+        self.m5s2 = any(self.w[i] for i in M5S2)
         self.rng = rng
         self.memory: Memory | None = None
         self._plan: tuple[int, int] | None = None  # (turn, territory) for the second half of a split
+        self._grab: tuple[int, int, int] | None = None  # (turn, source, target) of a card grab
         self._last = None  # the last big decision, for explain()
 
     # -- The two hooks a game calls --
@@ -483,6 +555,7 @@ class HeuristicBot:
         if self.memory is None:
             self.memory = Memory(state.num_players)
         phase = state.phase
+        grab, self._grab = self._grab, None
         if phase == "reinforce":
             planned = self._planned(state)
             if planned is not None:
@@ -491,6 +564,9 @@ class HeuristicBot:
             choices = move_in_choices(state)
             if len(choices) == 1:  # nothing to choose
                 return MoveIn(choices[0])
+            source, target, fewest = state.pending_move_in
+            if grab == (state.turn, source, target):  # a card grab moves in the fewest
+                return MoveIn(fewest)
         return self._pick(state, self.options(state))
 
     def options(self, state: GameState) -> list:
@@ -523,7 +599,9 @@ class HeuristicBot:
         tied = [o for o in options if o[0] >= top - TIE]
         chosen = tied[0] if len(tied) == 1 else tied[int(self.rng.integers(len(tied)))]
         score, action, features, plan = chosen
-        if plan is not None:
+        if plan == GRAB:
+            self._grab = (state.turn, action.source, action.target)
+        elif plan is not None:
             self._plan = (state.turn, plan)
         if state.phase in BIG_DECISIONS and len(options) > 1:
             runner_up = max((o[0] for o in options if o is not chosen), default=None)
@@ -576,6 +654,10 @@ class HeuristicBot:
     def _attacks(self, ctx: Context, scorer: _Scorer) -> list:
         owners, armies, me = ctx.owners, ctx.armies, ctx.me
         options = [(0.0, EndAttack(), _nothing, None)]
+        # Card grabs (M5 step 2): before the turn's first capture, the
+        # fewest troops that give a GRAB_CHANCE blitz, moving in the fewest.
+        grabs = self.m5s2 and ctx.cards_in_play and not ctx.captured
+        w_grab, mode = self.w[CARD_GRAB], ctx.mode
         for s in range(NUM_TERRITORIES):
             if owners[s] == me and armies[s] >= 2:
                 spare = armies[s] - 1
@@ -589,13 +671,59 @@ class HeuristicBot:
                                 None,
                             )
                         )
+                        if grabs and armies[n] <= GRAB_MOST:
+                            k = min_attackers(armies[n], GRAB_CHANCE, mode)
+                            if k <= min(spare, GRAB_MOST):
+                                win = blitz_stats(k, armies[n], mode)[0]
+                                options.append(
+                                    (
+                                        scorer.attack(n, k, s) + w_grab * win,
+                                        Attack(s, n, blitz=True, commit=k),
+                                        lambda n=n, k=k, s=s, win=win: dense(ctx.attack_terms(n, k, s) + [(CARD_GRAB, win)]),
+                                        GRAB,
+                                    )
+                                )
         return options
+
+    def move_in_amounts(self, state: GameState, ctx: Context) -> list[int]:
+        """The move-in amounts it weighs up: the fewest, about half and all
+        but one (``move_in_choices``), and with the M5 step 2 features also
+        amounts sized for what comes next: enough in the target for a
+        ``PUSH_CHANCE`` blitz on each enemy next to it, enough left on the
+        source for one on each enemy next to that (two pushes), and a guard
+        left on the source that holds it against the strongest enemy stack
+        next door with ``GUARD_CHANCE`` or less."""
+        choices = move_in_choices(state)
+        if not self.m5s2:
+            return choices
+        source, target, fewest = state.pending_move_in
+        owners, armies, me, mode = ctx.owners, ctx.armies, ctx.me, ctx.mode
+        a_s = armies[source]
+        most = a_s - 1
+        amounts = set(choices)
+        pushes = ((target, lambda need: need + 1), (source, lambda need: a_s - need - 1)) if most >= 2 else ()
+        for t, sized in pushes:
+            for n in NEIGHBOURS[t]:
+                # Only pushes the troops here can make (so the search for the
+                # fewest stays among stacks this size).
+                if owners[n] != me and armies[n] > 0 and blitz_stats(most - 1, armies[n], mode)[0] >= PUSH_CHANCE:
+                    amounts.add(sized(min_attackers(armies[n], PUSH_CHANCE, mode)))
+        if ctx.enemy_adjacent(source) and ctx.take_chance(source, a_s - fewest) <= GUARD_CHANCE:
+            lo, hi = 1, a_s - fewest  # the fewest left that guard it well enough
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if ctx.take_chance(source, mid) <= GUARD_CHANCE:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            amounts.add(a_s - lo)
+        return sorted(k for k in amounts if fewest <= k <= most)
 
     def _move_ins(self, state: GameState, ctx: Context, scorer: _Scorer) -> list:
         w, armies = self.w, ctx.armies
         source, target, _ = state.pending_move_in
         options = []
-        for k in move_in_choices(state):
+        for k in self.move_in_amounts(state, ctx):
             terms = ctx.move_in_terms(source, target, k)
             changes = [(target, k), (source, armies[source] - k)]
             options.append(
